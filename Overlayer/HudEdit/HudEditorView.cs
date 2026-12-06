@@ -3,6 +3,7 @@ using O5Kit.Control;
 using O5Kit.Factory;
 using Overlayer.Compat;
 using Overlayer.Core;
+using Overlayer.ModuleAPI;
 using Overlayer.Resource;
 using Overlayer.Tween;
 using Overlayer.UI;
@@ -262,6 +263,17 @@ internal static partial class HudEditor {
             O5Kit.Behaviour.UnityUtils.GetWorldCornersSafe(presetsButton.Rect, c);
             OpenPresetMenu(new Vector2(c[0].x, c[0].y - 6f), null);
         }, Tr("HUD_PRESETS", "Presets"));
+        // Things modules can make (a KeyViewer key ...); only there when a module offers some.
+        addMoreButton = Icon(toolbar, "add_more", UIIcon.Plus, () => {
+            if (contextMenu != null && contextMenu.name == "AddMenu") {
+                CloseContextMenu();
+                return;
+            }
+            var c = new Vector3[4];
+            O5Kit.Behaviour.UnityUtils.GetWorldCornersSafe(addMoreButton.Rect, c);
+            OpenAddMenu(new Vector2(c[0].x, c[0].y - 6f));
+        }, "More to add (from modules)");
+        UpdateAddMoreButton();
         placementButton = Button(Cell(toolbar, 170f), "placement", string.Empty, CyclePlacement);
         UiStyle.Tooltip(placementButton, CurrentPlacementTooltip);
         gridButton = Icon(toolbar, "grid", UIIcon.Grid, ToggleGrid, Tr("HUD_GRID", "Grid"));
@@ -317,6 +329,9 @@ internal static partial class HudEditor {
         content.offsetMax = new Vector2(-18f, -16f);
         UiStyle.Vertical(content.gameObject, 8f);
 
+        // Module tabs (KeyViewer ...) next to the normal one; only shown when one applies.
+        tabStrip = UiStyle.HRow(content, 4f, 34f);
+        tabStrip.gameObject.SetActive(false);
         titleText = O5Factory.ControlTextH1(ctx, O5Factory.Row(ctx, content, 34f));
         infoText = O5Factory.ControlText(ctx, O5Factory.Row(ctx, content, 36f), 14f);
         infoText.color = UiStyle.Muted;
@@ -327,7 +342,9 @@ internal static partial class HudEditor {
 
         // Everything below scrolls together.
         var (_, scrollContent, _) = O5Factory.ScrollView(ctx, content, 10f, expandLayout: true);
-        var body = VerticalGroup("Body", scrollContent);
+        var body = panelBody = VerticalGroup("Body", scrollContent);
+        tabHost = VerticalGroup("ModuleTab", scrollContent);
+        tabHost.gameObject.SetActive(false);
 
         // One object: the common things first, everything else folded under "All properties".
         singleRows = VerticalGroup("Single", body).gameObject;
@@ -576,6 +593,7 @@ internal static partial class HudEditor {
         if (panelShown != PanelWanted) {
             ApplyPanelLayout();
         }
+        RefreshTabs();
     }
 
     private static void RebuildInspector(object target) {
@@ -633,6 +651,11 @@ internal static partial class HudEditor {
             // Empty spot: relative placements make no sense here, use the main canvas instead.
             items.Add((Tr("HUD_ADD_TEXT_HERE", "Add text here"), null, () => Create(NewKind.Text, Placement.MainCanvas, mouse), false));
             items.Add((Tr("HUD_ADD_IMAGE_HERE", "Add image here"), null, () => Create(NewKind.Image, Placement.MainCanvas, mouse), false));
+            // What modules can make (a KeyViewer key ...).
+            foreach (var creator in HudEditorApi.Creators) {
+                var c = creator;
+                items.Add(($"Add {c.Name} here", null, () => CreateFrom(c, Placement.MainCanvas, mouse), false));
+            }
             items.Add((Tr("HUD_ADD_PRESET_HERE", "Add preset here…"), null, () => OpenPresetMenu(mouse, mouse), false));
             items.Add((Tr("HUD_PASTE", "Paste"), "Ctrl+V", () => Paste(false), false));
             if (selection.Count > 0) {
@@ -662,6 +685,10 @@ internal static partial class HudEditor {
             if (single) {
                 items.Add((Tr("HUD_ADD_TEXT_INSIDE", "Add text inside"), null, () => Create(NewKind.Text, Placement.Child, mouse), false));
                 items.Add((Tr("HUD_ADD_TEXT_NEXT", "Add text next to it"), null, () => Create(NewKind.Text, Placement.Sibling, mouse), false));
+                foreach (var creator in HudEditorApi.Creators) {
+                    var c = creator;
+                    items.Add(($"Add {c.Name} next to it", null, () => CreateFrom(c, Placement.Sibling, mouse), false));
+                }
                 items.Add(null);
                 items.Add((Tr("HUD_BRING_FRONT", "Bring to front"), "Ctrl+Shift+]", () => MoveToEnd(true), false));
                 items.Add((Tr("HUD_BRING_FORWARD", "Bring forward"), "Ctrl+]", () => MoveOrder(1), false));
@@ -689,7 +716,11 @@ internal static partial class HudEditor {
         ShowContextMenu(mouse, items);
     }
 
-    private static void ShowContextMenu(Vector2 mouse, List<(string Text, string Shortcut, Action Run, bool Danger)?> items) {
+    private static void ShowContextMenu(Vector2 mouse, List<(string Text, string Shortcut, Action Run, bool Danger)?> items)
+        => ShowMenu("ContextMenu", mouse, items);
+
+    // A list of buttons at a screen point (null items are separators), kept on screen.
+    private static void ShowMenu(string name, Vector2 mouse, List<(string Text, string Shortcut, Action Run, bool Danger)?> items) {
         CloseContextMenu();
         var clean = new List<(string Text, string Shortcut, Action Run, bool Danger)?>(items.Count);
         foreach (var entry in items) {
@@ -709,7 +740,7 @@ internal static partial class HudEditor {
         }
 
         var host = UICore.CanvasObj != null ? UICore.CanvasObj.transform : root;
-        contextMenu = UiStyle.Rounded("ContextMenu", host, UiStyle.Surface).rectTransform;
+        contextMenu = UiStyle.Rounded(name, host, UiStyle.Surface).rectTransform;
         contextMenu.anchorMin = contextMenu.anchorMax = Vector2.zero;
         contextMenu.pivot = new Vector2(0f, 1f);
         UiStyle.Vertical(contextMenu.gameObject, 2f, new RectOffset(6, 6, 6, 6));
@@ -819,6 +850,7 @@ internal static partial class HudEditor {
                 inspector.Rebuild();
             }
         }
+        TickTabs();
 
         // While moving / scaling / rotating / resizing only what's selected keeps its outline.
         bool dragging = dragChanged && drag is DragMode.Move or DragMode.Scale or DragMode.Rotate or DragMode.Resize;
@@ -1484,6 +1516,7 @@ internal static partial class HudEditor {
         O5KitAdapters.Ctx.Tooltip.Hide();
         pullTab = null;
         pullingPanel = false;
+        ForgetTabs();
         bottomArea = null;
         docks.Clear();
         grabbable.Clear();
