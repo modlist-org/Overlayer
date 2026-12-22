@@ -320,6 +320,12 @@
 
 			<NuGetUserLibs Remove="@(NuGetUserLibs)"
 				Condition="'%(Filename)' == 'System.Runtime.InteropServices.RuntimeInformation' Or (!$(Configuration.Contains('IL2CPP')) And ('%(Filename)' == 'ClearScript.Core' Or '%(Filename)' == 'ClearScript.V8'))" />
+			<!-- netstandard2.0 restores System.* 4.3 packages built for netstandard1.x. Mono already has these types, and the DLLs
+				 reference facades games lack (System.Diagnostics.Debug), so scanning their attributes throws in e.g. ADOFAI. -->
+			<LegacySystemLib Include="@(NuGetUserLibs)" Condition="!$(Configuration.Contains('IL2CPP')) And (
+				($([System.String]::Copy('%(NuGetUserLibs.NuGetPackageId)').StartsWith('System.')) And $([System.String]::Copy('%(NuGetUserLibs.PathInPackage)').StartsWith('lib/netstandard1.')))
+				Or $([System.String]::Copy('%(NuGetUserLibs.Filename)').StartsWith('System.Security.Cryptography.Native.')))" />
+			<NuGetUserLibs Remove="@(LegacySystemLib)" />
 			<NuGetUserLibs Include="$(NuGetPackageRoot)microsoft.clearscript.core/$(ClearScriptVersion)/lib/net471/ClearScript.Core.dll" Condition="!$(Configuration.Contains('IL2CPP'))" />
 			<NuGetUserLibs Include="$(NuGetPackageRoot)microsoft.clearscript.v8/$(ClearScriptVersion)/lib/net471/ClearScript.V8.dll" Condition="!$(Configuration.Contains('IL2CPP'))" />
 			<NuGetUserLibs Include="@(NativeFileDialogNative)" />
@@ -396,6 +402,7 @@
 			<StaleO5KitDll Include="$(BuildOutputDir)\UserLibs\O5Kit.*.dll" Exclude="@(O5KitDll->'$(BuildOutputDir)\UserLibs\%(Filename)%(Extension)')" />
 		</ItemGroup>
 		<Delete Files="@(StaleO5KitDll)" />
+		<Delete Files="@(LegacySystemLib->'$(BuildOutputDir)\UserLibs\%(Filename)%(Extension)')" />
 		<MakeDir Directories="$(BuildOutputDir)\UserLibs" />
 		<Copy SourceFiles="@(O5KitDll)" DestinationFolder="$(BuildOutputDir)\UserLibs" SkipUnchangedFiles="true" />
 		<Copy SourceFiles="@(O5NativeLib)" DestinationFolder="$(BuildOutputDir)\UserLibs" SkipUnchangedFiles="true" Condition="'@(O5NativeLib)' != ''" />
