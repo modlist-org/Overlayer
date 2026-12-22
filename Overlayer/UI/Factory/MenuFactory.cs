@@ -87,6 +87,7 @@ public static class MenuFactory {
         var settings = CreateItem(parent, "Settings", UIIcon.Gear, 1);
         var resources = CreateItem(parent, "Resources", UIIcon.Box, 4);
         var easing = CreateItem(parent, "Easing", UIIcon.Ease, (int)OriginalMenuState.Easing);
+        var keyViewer = CreateItem(parent, "KeyViewer", UIIcon.Text, (int)OriginalMenuState.KeyViewer);
         var js = CreateItem(parent, "JS", UIIcon.CodeBlock, 5);
         var docs = CreateItem(parent, "Docs", UIIcon.Book, 2);
         var tutorial = CreateItem(parent, "Tutorial", UIIcon.Triangle, (int)OriginalMenuState.Tutorial);
@@ -114,6 +115,9 @@ public static class MenuFactory {
 
         js.label.gameObject.AddComponent<TextLocalization>()
             .Init("JS", "JS");
+
+        keyViewer.label.gameObject.AddComponent<TextLocalization>()
+            .Init("KEYVIEWER", "KeyViewer");
 
         easing.label.gameObject.AddComponent<TextLocalization>()
             .Init("EASING", "Easing");

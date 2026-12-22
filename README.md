@@ -47,6 +47,8 @@ To get them for a game, install that game's module alongside Overlayer.
 |------|--------|
 | A Dance of Fire and Ice | [Overlayer.Module.ADOFAI](https://github.com/modlist-org/Overlayer.Module.ADOFAI) |
 
+KeyViewer is built into Overlayer. The old `Overlayer.Module.KeyViewer.dll` is ignored and can be deleted from `UserLibs`. Imported canvases, press counts, and rain are kept.
+
 # 🛠️ Development
 you obviously need the .NET SDK. copy `Directory.Build.example.props` to `Directory.Build.props` and set `GamePath` + `GameData` or nothing builds
 

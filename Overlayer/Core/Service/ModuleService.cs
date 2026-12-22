@@ -15,6 +15,11 @@ public sealed class ModuleService(OverlayerLogger logger) : IDisposable {
                 .Where(a => !a.FullName.StartsWith("UnityEngine") && !a.FullName.StartsWith("Unity") && !a.FullName.StartsWith("System"));
 
         foreach (var assembly in assemblies) {
+            // KeyViewer is built in now: the old DLL would add a second page and its older tags.
+            if (assembly.GetName().Name == KeyViewer.KeyViewerFeature.OldModuleAssembly) {
+                _logger.Wrn($"[{nameof(ModuleService)}] {KeyViewer.KeyViewerFeature.OldModuleAssembly}.dll is ignored: KeyViewer is built into Overlayer. The DLL can be deleted from UserLibs");
+                continue;
+            }
             try {
                 Type[] types;
                 try {

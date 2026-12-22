@@ -44,7 +44,7 @@ public class JSUIHost(string filePath) {
         });
     ";
 
-    // Module tabs use small ids (KeyViewer: 101); keep script tabs well clear.
+    // Module tabs use small ids (around 100); keep script tabs well clear.
     private const int FirstTabId = 10000;
 
     private sealed class Tab {

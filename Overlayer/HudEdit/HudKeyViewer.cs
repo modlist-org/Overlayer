@@ -6,6 +6,7 @@ using Overlayer.Core;
 using Overlayer.IO.Fx;
 using Overlayer.IO.Overlay;
 using Overlayer.IO.UnityComponent.Impl;
+using Overlayer.KeyViewer;
 using Overlayer.ModuleAPI;
 using Overlayer.Overlay;
 using Overlayer.Tag.Core;
@@ -22,37 +23,29 @@ using TMPro;
 
 namespace Overlayer.HudEdit;
 
-// KeyViewer keys from the HUD editor, when the KeyViewer module is installed: a key, a KPS box and
-// a total box in the add menus, and a KeyViewer tab in the side panel for them. The module isn't
-// changed for this: the keys are plain objects driven by its tags (KV_IsKeyHeld, KV_EaseScalar,
-// KV_Count) and drawn with its key images, like the keys of an imported profile.
+// KeyViewer keys from the HUD editor: a key, a KPS box and a total box in the add menus, and a
+// KeyViewer tab in the side panel for them. The keys are plain objects driven by the KeyViewer
+// tags (KV_IsKeyHeld, KV_EaseScalar, KV_Count) and drawn with its key images, like the keys of
+// an imported profile.
 // A key is a group (moved and scaled like anything else) holding the key itself. Its settings
 // stay on the group as JSON, so the tab can build it again after each change.
 internal static class HudKeyViewer {
     private const string Module = "KeyViewer";
-    private const string SpecKey = "keyviewer.key";
+    internal const string SpecKey = "keyviewer.key";
     private const string StateKey = "keyviewer.state";
-    // Press counts of these keys are kept under this name by the module.
+    // Press counts of these keys are kept under this name.
     private const string CountPrefix = "KeyViewer_Editor";
-    private const string BackgroundSprite = "KeyViewer_Background_v3";
-    private const string OutlineSprite = "KeyViewer_Outline_v3";
+    private const string BackgroundSprite = KvResources.BackgroundSpriteKey;
+    private const string OutlineSprite = KvResources.OutlineSpriteKey;
 
     private static bool registered;
 
-    private static bool ModuleThere => TagManager.TryGet("KV_IsKeyHeld", out _) && TagManager.TryGet("KV_EaseScalar", out _)
-        && TagManager.TryGet("KV_Count", out _);
-
-    /// <summary>Offers KeyViewer things while the module is there (called when the editor opens).</summary>
-    public static void Sync() {
-        bool there = ModuleThere;
-        if (there == registered) {
+    /// <summary>Offers the KeyViewer things (called when the editor opens).</summary>
+    public static void Register() {
+        if (registered) {
             return;
         }
-        registered = there;
-        if (!there) {
-            HudEditorApi.RemoveByModule(Module);
-            return;
-        }
+        registered = true;
         HudEditorApi.AddCreator(new HudCreator {
             Id = "keyviewer.key", Module = Module, Name = "KeyViewer key",
             Description = "A key that lights up while it's held, with a press count",
@@ -243,7 +236,7 @@ internal static class HudKeyViewer {
 
     private static string N(float v) => v.ToString("0.####", CultureInfo.InvariantCulture);
 
-    // One number that moves between released and pressed while the key is held (the module's easing).
+    // One number that moves between released and pressed while the key is held (KV_EaseScalar).
     private static string Ease(Spec spec, string slot, float released, float pressed) {
         if (Mathf.Approximately(released, pressed)) {
             return N(released);
@@ -283,9 +276,6 @@ internal static class HudKeyViewer {
             return totalCache;
         }
         totalFrame = frame;
-        if (!TagManager.TryGet("KV_Count", out var count)) {
-            return totalCache = 0;
-        }
         liveCodes.Clear();
         foreach (var obj in OverlayCore.Canvases.Where(c => c != null).SelectMany(c => c.OvObjects).SelectMany(Walk)) {
             if (obj.Config.Meta == null || !obj.Config.Meta.TryGetValue(SpecKey, out string json)) {
@@ -305,10 +295,7 @@ internal static class HudKeyViewer {
         }
         int total = 0;
         foreach (string code in liveCodes) {
-            try {
-                total += Convert.ToInt32(count.Invoke(CountPrefix, code));
-            } catch {
-            }
+            total += KvCountTags.Count(CountPrefix, code);
         }
         return totalCache = total;
     }

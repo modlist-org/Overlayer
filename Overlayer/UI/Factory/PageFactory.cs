@@ -1,4 +1,4 @@
-﻿using Overlayer.UI.Factory.Page;
+using Overlayer.UI.Factory.Page;
 using UnityEngine;
 
 namespace Overlayer.UI.Factory;
@@ -35,6 +35,7 @@ public static class PageFactory {
         UI.Easing.CurveEditor.Create(UICore.Pages[(int)OriginalMenuState.Easing]);
         Overlayer.Tutorial.TutorialPage.Create(UICore.Pages[(int)OriginalMenuState.Tutorial]);
         PagePractice.Create(UICore.Pages[(int)OriginalMenuState.Practice]);
+        PageKeyViewer.Create(UICore.Pages[(int)OriginalMenuState.KeyViewer]);
 
         // Hidden pages stay inactive (the page switcher toggles them): otherwise every window
         // resize relayouts and rebatches all of them each frame.

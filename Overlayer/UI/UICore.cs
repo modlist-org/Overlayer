@@ -37,6 +37,7 @@ public enum OriginalMenuState {
     Tutorial,
     /// <summary>Tutorial practice room: has no menu item, only the tutorial opens it.</summary>
     Practice,
+    KeyViewer,
 }
 
 public static class UICore {

@@ -187,6 +187,7 @@ public sealed class OverlayerRuntime {
         Config.Save();
 
         ModuleService?.Dispose();
+        KeyViewer.KeyViewerFeature.Dispose();
 
         services.Dispose();
 
@@ -223,6 +224,7 @@ public sealed class OverlayerRuntime {
             Patch.LinuxTextInputFix.ApplyFromConfig();
 
             OverlayCore.Initialize(RootObject);
+            KeyViewer.KeyViewerFeature.OnCanvasesLoaded();
 
             OnModEnabledChanged?.Invoke(true, isDispose);
             ModuleService?.NotifyEnabledChanged(true, isDispose);
@@ -231,6 +233,7 @@ public sealed class OverlayerRuntime {
         } else {
             ModuleService?.NotifyEnabledChanged(false, isDispose);
             OnModEnabledChanged?.Invoke(false, isDispose);
+            KeyViewer.KeyViewerFeature.OnDisabled();
 
             // The HUD editor holds overlay objects (and parked deletions): let go first.
             HudEdit.HudEditor.Close();

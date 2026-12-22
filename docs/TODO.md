@@ -12,6 +12,7 @@
   - `System.Security.Cryptography.Primitives.dll`
   - `System.Text.RegularExpressions.dll`
   - `System.Threading.dll`
+- [ ] Release note: KeyViewer is built in, so `Overlayer.Module.KeyViewer.dll` can be deleted (module 1.0.1 does not load on 5.10.0)
 - [ ] Test on Windows, an old Unity (2020.3) game, and an IL2CPP game
 
 ## Fixes

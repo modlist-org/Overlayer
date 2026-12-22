@@ -18,7 +18,7 @@ internal static class NativeDialogThread {
             : Task.Run(dialog);
 
     /// <summary>
-    /// Other mods (e.g. the KeyViewer module) call NFD from Task.Run, which hard-crashes the game on macOS.
+    /// Other mods call NFD from Task.Run, which hard-crashes the game on macOS.
     /// Patch every NFD dialog so an off-main-thread call is run on the main thread and the caller waits.
     /// Must be called from the main thread.
     /// </summary>

@@ -783,6 +783,9 @@ public static class PackageStore {
         }
         var loaded = MainCore.ModuleService?.LoadedModules;
         foreach (var module in entry.Manifest.Modules) {
+            if (module.Name == KeyViewer.KeyViewerFeature.ModuleName) {
+                continue;
+            }
             ModuleAPI.OverlayerModule match = null;
             if (loaded != null) {
                 foreach (var local in loaded) {

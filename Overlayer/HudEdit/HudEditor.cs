@@ -84,8 +84,7 @@ internal static partial class HudEditor {
         if (IsOpen || !Core.MainCore.IsModEnabled || UICore.CanvasObj == null || Setup.SetupWizard.IsOpen || Setup.SetupIntro.IsBlocking) {
             return;
         }
-        // KeyViewer keys, while the KeyViewer module is installed.
-        HudKeyViewer.Sync();
+        HudKeyViewer.Register();
         uiWasOpen = isClosing ? closingRestorePanel : UICore.IsOpen;
         closingRestorePanel = false;
         UICore.Open(true);
