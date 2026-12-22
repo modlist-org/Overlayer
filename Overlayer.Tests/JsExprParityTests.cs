@@ -71,7 +71,7 @@ public sealed class JsExprParityTests(ITestOutputHelper output) {
         return v8;
     }
 
-    [Fact]
+    [NativeFact]
     public void ExactOperatorsMatchV8BitForBit() {
         Assert.True(OvJsExpr.IsSupported);
         using var v8 = NewHost();
@@ -93,7 +93,7 @@ public sealed class JsExprParityTests(ITestOutputHelper output) {
     }
 
     // Platform libm and V8's fdlibm port may disagree in the last bits; nothing more.
-    [Fact]
+    [NativeFact]
     public void TranscendentalsMatchV8WithinFourUlps() {
         using var v8 = NewHost();
         var random = new Random(7);
@@ -127,7 +127,7 @@ public sealed class JsExprParityTests(ITestOutputHelper output) {
     [InlineData("v0 > 1 ? 'big' : 0")]
     public void NonNumericJsIsLeftToV8(string code) => Assert.Equal(0, OvJsExpr.Compile(code));
 
-    [Fact]
+    [NativeFact]
     public void PlaceholdersGoNativeButKeepV8FallbackAndOutput() {
         using var v8 = NewHost();
         MainCore.V8 = v8;
@@ -147,7 +147,7 @@ public sealed class JsExprParityTests(ITestOutputHelper output) {
         } finally { MainCore.V8 = null; }
     }
 
-    [Fact]
+    [NativeFact]
     public void NativeIsFasterThanV8() {
         using var v8 = NewHost();
         const string code = "Math.max(v0 * 2, Math.round(v1 / 3)) + (v2 > 0 ? Math.sqrt(v3) : 0) | 0";

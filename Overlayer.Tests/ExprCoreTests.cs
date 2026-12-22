@@ -32,7 +32,7 @@ public sealed class ExprCoreTests {
         ExprCore.TagLookupProvider = (string name, out TagCore tag) => Tags.TryGetValue(name, out tag);
     }
 
-    [Fact]
+    [NativeFact]
     public void FunctionTag_WithoutParens_InExpression_EvaluatesLikeVariable() {
         var parsed = new ParsedTag("{GetCombo + 20}", "GetCombo + 20", (string)null, 0, 15);
         var compiled = ExprCore.CompilePlaceholder(parsed);
@@ -40,7 +40,7 @@ public sealed class ExprCoreTests {
         Assert.Equal("120", compiled.Get());
     }
 
-    [Fact]
+    [NativeFact]
     public void FunctionTag_WithParens_InExpression_Evaluates() {
         var parsed = new ParsedTag("{GetCombo() + 20}", "GetCombo() + 20", (string)null, 0, 17);
         var compiled = ExprCore.CompilePlaceholder(parsed);
@@ -48,7 +48,7 @@ public sealed class ExprCoreTests {
         Assert.Equal("120", compiled.Get());
     }
 
-    [Fact]
+    [NativeFact]
     public void FunctionTag_InExpression_WithFormat_EvaluatesFormatted() {
         var parsed = new ParsedTag("{GetCombo + 20:F2}", "GetCombo + 20", "F2", 0, 18);
         var compiled = ExprCore.CompilePlaceholder(parsed);
@@ -56,7 +56,7 @@ public sealed class ExprCoreTests {
         Assert.Equal("120.00", compiled.Get());
     }
 
-    [Fact]
+    [NativeFact]
     public void ConstantFolding_EvaluatesInstantly() {
         var parsed = new ParsedTag("{1 + 2 * 3}", "1 + 2 * 3", (string)null, 0, 11);
         var compiled = ExprCore.CompilePlaceholder(parsed);
@@ -64,7 +64,7 @@ public sealed class ExprCoreTests {
         Assert.Equal("7", compiled.Get());
     }
 
-    [Fact]
+    [NativeFact]
     public void LegacyJsExpr_ProducesDeprecationWarning() {
         var parsed = new ParsedTag("{JSExpr: 1 + 2}", "JSExpr", "1 + 2", 0, 15);
         var compiled = ExprCore.CompilePlaceholder(parsed);
@@ -72,7 +72,7 @@ public sealed class ExprCoreTests {
         Assert.Equal("3", compiled.Get());
     }
 
-    [Fact]
+    [NativeFact]
     public void LegacyJsExpr_WithParens_ProducesDeprecationWarning() {
         var parsed = new ParsedTag("{JSExpr(10 + 20)}", "JSExpr(10 + 20)", (string)null, 0, 17);
         var compiled = ExprCore.CompilePlaceholder(parsed);
@@ -80,7 +80,7 @@ public sealed class ExprCoreTests {
         Assert.Equal("30", compiled.Get());
     }
 
-    [Theory]
+    [NativeTheory]
     [InlineData("{round(Second / 60 * 360)}", "round(Second / 60 * 360)", null, "240")]
     [InlineData("{Round(Second / 60 * 360)}", "Round(Second / 60 * 360)", null, "240")]
     [InlineData("{round(1.234, 2)}", "round(1.234, 2)", null, "1.23")]

@@ -59,7 +59,7 @@ public sealed class ParserTests {
         Assert.Equal("F0", tags[1].Format);
     }
 
-    [Fact]
+    [NativeFact]
     public void NativeScanner_DirectSpanScan_ReturnsExpectedSpans() {
         Assert.True(Overlayer.Native.O5Native.IsAvailable);
         Span<Overlayer.Native.OvTagSpan> spans = stackalloc Overlayer.Native.OvTagSpan[16];
@@ -77,7 +77,7 @@ public sealed class ParserTests {
         Assert.Equal(0u, spans[1].FmtLen);
     }
 
-    [Fact]
+    [NativeFact]
     public void PureMathExpression_EvaluatesDirectly() {
         var tags = Parser.Parse("{2 + 3 * 4}");
         var tag = Assert.Single(tags);
@@ -92,7 +92,7 @@ public sealed class ParserTests {
         Overlayer.Native.O5Expr.Free(h);
     }
 
-    [Fact]
+    [NativeFact]
     public void FastFormatter_NativeZig_FormatsCorrectly() {
         Assert.True(Overlayer.Native.O5Fmt.IsSupported);
 
@@ -112,7 +112,7 @@ public sealed class ParserTests {
         Assert.Equal("12.3%", Overlayer.Native.O5Fmt.FormatString(0.123, "0.0%"));
     }
 
-    [Fact]
+    [NativeFact]
     public void UnifiedTagExecution_EvaluatesThroughExprCore() {
         // Pure math constant folding
         var tags = Parser.Parse("{2 + 3 * 4}");
@@ -130,7 +130,7 @@ public sealed class ParserTests {
         Assert.Equal("0042", padCompiled.Get());
     }
 
-    [Fact]
+    [NativeFact]
     public void LegacyJSExpr_EmitsWarning_AndEvaluatesSafely() {
         var tags = Parser.Parse("{JSExpr: 2 + 3 * 4}");
         var tag = Assert.Single(tags);

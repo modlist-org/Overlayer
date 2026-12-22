@@ -1,5 +1,6 @@
 using Overlayer.IO.Fx;
 using Overlayer.Native;
+using Overlayer.Tests;
 using Xunit;
 using Xunit.Abstractions;
 
@@ -104,7 +105,7 @@ public sealed class FxNumericTests {
         return a == b || (double.IsNaN(a) && double.IsNaN(b));
     }
 
-    [Fact]
+    [NativeFact]
     public void FixedCorpus() {
         var bad = new List<string>();
         foreach (var (e, want) in Corpus) {
@@ -219,7 +220,7 @@ public sealed class FxNumericTests {
         }
     }
 
-    [Fact]
+    [NativeFact]
     public void FuzzCore() {
         var rng = new Random(1337);
         string[] nums = ["0", "1", "2", "7", "10", "0.5", "2.5", "100", "1e3", "3.25", ".5", "5."];

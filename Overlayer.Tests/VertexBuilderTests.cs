@@ -4,7 +4,7 @@ using Xunit;
 namespace Overlayer.Tests;
 
 public sealed class VertexBuilderTests {
-    [Fact]
+    [NativeFact]
     public void Native_BuildGraphQuads_ProducesCorrectQuadVertices() {
         Assert.True(OvVertexBuilder.IsSupported);
 
@@ -39,7 +39,7 @@ public sealed class VertexBuilderTests {
         Assert.Equal(-2.5f, quads[0].P3.Y, 0.01f);
     }
 
-    [Fact]
+    [NativeFact]
     public void Native_BuildGraphQuads_ClipsLeftCorrectly() {
         Assert.True(OvVertexBuilder.IsSupported);
 

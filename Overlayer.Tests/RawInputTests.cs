@@ -4,12 +4,12 @@ using Xunit;
 namespace Overlayer.Tests;
 
 public class RawInputTests {
-    [Fact]
+    [NativeFact]
     public void Native_RawInput_Is_Supported() {
         Assert.True(OvRawInput.IsSupported);
     }
 
-    [Fact]
+    [NativeFact]
     public void SimulateKeyPress_Increments_PollCount_And_Resets() {
         _ = OvRawInput.PollCount(); // Clear any existing
 

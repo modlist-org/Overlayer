@@ -4,7 +4,7 @@ using Xunit;
 namespace Overlayer.Tests;
 
 public sealed class CompositorTests {
-    [Fact]
+    [NativeFact]
     public void Native_FormatDouble_MatchesExpectedPrecision() {
         Assert.True(OvCompositor.IsSupported);
         Span<char> buf = stackalloc char[32];
@@ -18,7 +18,7 @@ public sealed class CompositorTests {
         Assert.Equal("0", buf[..len].ToString());
     }
 
-    [Fact]
+    [NativeFact]
     public void Native_Compose_CombinesStaticAndDynamicSegments() {
         Assert.True(OvCompositor.IsSupported);
         string template = "FPS: {Fps} | KPS: {Kps}";
@@ -51,7 +51,7 @@ public sealed class CompositorTests {
         Assert.Equal("FPS: 144.0 | KPS: 12.5", outBuf[..written].ToString());
     }
 
-    [Fact]
+    [NativeFact]
     public void Native_Compose_DirectNumberFormattingInPlace() {
         Assert.True(OvCompositor.IsSupported);
         string template = "FPS: {Fps} | Score: {Score}";

@@ -54,7 +54,7 @@ public sealed class GraphExpressionEngineTests {
         Assert.True(Math.Abs(valPi4 - 90f) < 1e-4);
     }
 
-    [Fact]
+    [NativeFact]
     public void JsOnlySyntax_RunsNativeWithJsSemantics() {
         Assert.True(OvJsExpr.IsSupported);
         using var engine = new GraphExpressionEngine();

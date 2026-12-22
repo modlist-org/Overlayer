@@ -9,7 +9,7 @@
 #   1. Validate the tag and check that the code version matches it
 #   2. Check out O5Kit (sibling ProjectReference, not a submodule) + stage
 #      the checked-in O5Dev reference DLLs (tool/build-refs/{mono,il2cpp}/)
-#   3. Build Release_ML (Mono) and Release_ML_IL2CPP (IL2CPP)
+#   3. Run the unit tests, then build Release_ML (Mono) and Release_ML_IL2CPP (IL2CPP)
 #   4. Assemble Overlayer_ML_{win,linux,mac}.zip and Overlayer_ML_IL2CPP_{win,linux,mac}.zip
 #   5. Upload all 6 zips to the published release (prerelease flag from the release is preserved)
 #
@@ -82,6 +82,10 @@ jobs:
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
+
+      - name: Run unit tests
+        # Needs the sibling O5Kit checkout. Native-only tests are skipped: CI does not build the zig libs.
+        run: ./test.sh --nologo
 
       - name: Restore O5Dev reference DLLs (Mono + IL2CPP)
         run: |

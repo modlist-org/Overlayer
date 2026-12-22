@@ -45,7 +45,7 @@ public sealed class HybridEngineTests {
         engine.Segments[1].Replacer.Getter = () => "ok";
         Assert.Equal("A{Throws}BokC", engine.Get());
     }
-    [Fact]
+    [NativeFact]
     public async Task StatefulJsTagsStayOrderedAndRichTextSurvivesNativeComposition() {
         using var v8 = new TestV8Host();
         v8.Engine.Execute("globalThis.n = 0;");
@@ -99,7 +99,7 @@ public sealed class HybridEngineTests {
         } finally { MainCore.V8 = null; }
     }
 
-    [Fact]
+    [NativeFact]
     public void EvictionDoesNotInvalidateLiveNativeExpressions() {
         Assert.True(O5Expr.IsSupported);
         var original = ExprCore.Compile("t + 12345");
@@ -113,7 +113,7 @@ public sealed class HybridEngineTests {
         Assert.Equal("12345", original());
     }
 
-    [Fact]
+    [NativeFact]
     public void NativeAndManagedCompositionAgreeForAllOutputCapacities() {
         const string source = "A{One}B{Two}C{Three}D";
         var plan = new TextRenderPlan(source, Parser.Parse(source));
@@ -136,7 +136,7 @@ public sealed class HybridEngineTests {
         Assert.Equal("AchangedBlonger valueC{Three}D", new string(buffer, 0, written));
     }
 
-    [Fact]
+    [NativeFact]
     public void NativeScannerMatchesManagedOnJsAndMalformedTemplates() {
         string[] corpus = [
             "🎵{Pulse} {Time:HH:mm:ss}", "{{escaped}} {Pulse}",
@@ -161,7 +161,7 @@ public sealed class HybridEngineTests {
         Assert.Equal(TextEngineState.Ready, engine.State);
     }
 
-    [Fact]
+    [NativeFact]
     public void ScannerAndRendererParityFuzz() {
         var random = new Random(591);
         const string alphabet = "ab{}()[]:'\"`\\/\n *?012";

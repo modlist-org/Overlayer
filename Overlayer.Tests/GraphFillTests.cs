@@ -29,7 +29,7 @@ public sealed class GraphFillTests {
         Assert.Equal(0, OvVertexBuilder.BuildGraphFillQuadsManaged(points.AsSpan(0, 1), Identity, 0, quads));
     }
 
-    [Fact]
+    [NativeFact]
     public void NativeFillMatchesManagedAcrossRandomTransformsAndCapacities() {
         Assert.True(OvVertexBuilder.IsSupported);
         var random = new Random(42);
