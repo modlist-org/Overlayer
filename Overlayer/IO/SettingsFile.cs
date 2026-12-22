@@ -47,7 +47,7 @@ public sealed class SettingsFile<T>(string path) where T : class, ISettingsFile,
                 }
 
                 string json = Data.Serialize().ToString();
-                File.WriteAllText(Path, json);
+                Utility.AtomicFile.WriteAllText(Path, json);
 
                 return true;
             } catch (Exception e) {

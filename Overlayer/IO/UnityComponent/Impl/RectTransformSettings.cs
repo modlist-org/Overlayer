@@ -29,6 +29,7 @@ public class RectTransformSettings : UnityComponentSettingsBase, ICopyable<RectT
     private Vector2 _lastPivot = new(0.5f, 0.5f);
     private Vector2 _lastAnchorMin = new(0.5f, 0.5f);
     private Vector2 _lastAnchorMax = new(0.5f, 0.5f);
+    private bool _sizeFromPosition;
 
     public override bool HasAnyFx => base.HasAnyFx
         || FxUtil.HasFx(AnchoredPosition)
@@ -87,6 +88,7 @@ public class RectTransformSettings : UnityComponentSettingsBase, ICopyable<RectT
         _lastAnchoredPosition = EvaluatePosition(out var overflowSize);
         _lastAnchoredPositionZ = AnchoredPositionZ.Value;
         _lastSizeDelta = SizeDelta.Value;
+        _sizeFromPosition = overflowSize.HasValue;
         if (overflowSize.HasValue) {
             _lastSizeDelta = overflowSize.Value;
         }
@@ -175,8 +177,11 @@ public class RectTransformSettings : UnityComponentSettingsBase, ICopyable<RectT
             com.anchoredPosition3D = new Vector3(_lastAnchoredPosition.x, _lastAnchoredPosition.y, _lastAnchoredPositionZ);
         }
         if (SizeDelta.HasFx) if (FxUtil.Changed(ref _lastSizeDelta, SizeDelta.Value)) com.sizeDelta = _lastSizeDelta;
-        if (overflowSize.HasValue && FxUtil.Changed(ref _lastSizeDelta, overflowSize.Value)) {
-            com.sizeDelta = _lastSizeDelta;
+        if (overflowSize.HasValue || _sizeFromPosition) {
+            // Back to `[x, y]`: the configured size applies again.
+            var size = overflowSize ?? SizeDelta.Value;
+            _sizeFromPosition = overflowSize.HasValue;
+            if (FxUtil.Changed(ref _lastSizeDelta, size)) com.sizeDelta = _lastSizeDelta;
         }
         var angles = com.localEulerAngles;
         var rotationXY = RotationXY.HasFx ? RotationXY.Value : new Vector2(angles.x, angles.y);

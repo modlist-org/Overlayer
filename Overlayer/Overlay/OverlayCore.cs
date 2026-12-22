@@ -188,7 +188,7 @@ public static class OverlayCore {
             if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir)) {
                 Directory.CreateDirectory(dir);
             }
-            File.WriteAllText(filePath, canvas.Serialize().ToString());
+            IO.Utility.AtomicFile.WriteAllText(filePath, canvas.Serialize().ToString());
             MainCore.Log.Msg($"[{nameof(OverlayCore)}] Exported canvas '{canvas.Config.Name.Value}' to {filePath}");
             return filePath;
         } catch (Exception e) {
@@ -349,12 +349,12 @@ public static class OverlayCore {
                 canvas.SourceFile = file;
                 canvas.RectTransform.SetParent(Transform, false);
                 canvas.ApplyConfig();
-                canvas.RefreshLayouts();
                 Canvases.Add(canvas);
             } else {
                 wrapper.Dispose();
             }
         }
+        OvCanvas.RefreshLayouts(Canvases);
     }
 
     public static void RequestLayoutRefresh() => pendingLayoutRefreshes = Math.Max(pendingLayoutRefreshes, 3);
@@ -404,7 +404,7 @@ public static class OverlayCore {
                 }
                 usedNames.Add(fileName);
                 string filePath = Path.Combine(SaveDir, fileName);
-                File.WriteAllText(filePath, canvas.Serialize().ToString());
+                IO.Utility.AtomicFile.WriteAllText(filePath, canvas.Serialize().ToString());
                 canvas.SourceFile = filePath;
             }
 
@@ -445,7 +445,7 @@ public static class OverlayCore {
                 }
                 usedNames.Add(fileName);
                 string filePath = Path.Combine(ObjectSaveDir, fileName);
-                File.WriteAllText(filePath, obj.Serialize().ToString());
+                IO.Utility.AtomicFile.WriteAllText(filePath, obj.Serialize().ToString());
                 obj.SourceFile = filePath;
             }
 
