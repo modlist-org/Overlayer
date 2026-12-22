@@ -16,6 +16,8 @@ namespace Overlayer.V8;
 public class V8Manager : IRuntimeService {
     public const int FxScriptTimeoutMilliseconds = 500;
     public const int FxScriptBackoffMilliseconds = 5000;
+    private const int FxErrorStreakLimit = 10;
+    private const int FxErrorRetryMilliseconds = 250;
 
     private readonly object _engineLock = new();
     private V8ScriptEngine _engine;
@@ -326,6 +328,8 @@ public class V8Manager : IRuntimeService {
     private readonly Dictionary<string, (V8ScriptEngine Engine, V8Script Script, string Error)> _fxScriptCache = [];
     private readonly Dictionary<string, string> _fxRuntimeErrors = [];
     private readonly Dictionary<string, long> _fxTimeoutBackoff = [];
+    // A script that keeps throwing is retried a few times a second, not every frame.
+    private readonly Dictionary<string, (int Count, long RetryAt)> _fxErrorStreaks = [];
 
     private static readonly long FxTimeoutTicks = (long)(FxScriptTimeoutMilliseconds * 0.001 * Stopwatch.Frequency);
     private Thread _watchdogThread;
@@ -415,7 +419,9 @@ public class V8Manager : IRuntimeService {
         }
 
         _fxTimeoutBackoff.Remove(code);
-        return false;
+        return _fxErrorStreaks.TryGetValue(code, out var streak)
+            && streak.Count >= FxErrorStreakLimit
+            && DateTime.UtcNow.Ticks < streak.RetryAt;
     }
 
     private void EnsureWatchdogStarted() {
@@ -482,6 +488,7 @@ public class V8Manager : IRuntimeService {
         }
 
         _fxTimeoutBackoff.Remove(code);
+        _fxErrorStreaks.Remove(code);
         _fxRuntimeErrors.Remove(code);
         return result != null;
     }
@@ -503,6 +510,13 @@ public class V8Manager : IRuntimeService {
             }
 
             _fxRuntimeErrors[code] = message;
+
+            if (_fxErrorStreaks.Count > 256) {
+                _fxErrorStreaks.Clear();
+            }
+            _fxErrorStreaks.TryGetValue(code, out var streak);
+            _fxErrorStreaks[code] = (Math.Min(streak.Count + 1, FxErrorStreakLimit),
+                DateTime.UtcNow.Ticks + FxErrorRetryMilliseconds * TimeSpan.TicksPerMillisecond);
         } catch {
         }
     }
@@ -554,6 +568,7 @@ public class V8Manager : IRuntimeService {
         _fxScriptCache.Clear();
         _fxRuntimeErrors.Clear();
         _fxTimeoutBackoff.Clear();
+        _fxErrorStreaks.Clear();
     }
 
     public void LoadImplJs() {

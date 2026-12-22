@@ -54,6 +54,7 @@ public class TextMeshProUGUISettings : UnityComponentSettingsBase, ICopyable<Tex
     private bool _lastEnableOutline;
     private GradientColor _lastOutlineColor = new(UnityEngine.Color.black, true);
     private Texture2D _outlineGradientTex;
+    private GradientColor _uploadedOutlineColor;
     private float _lastOutlineWidth = 0.05f;
     private float _lastFaceDilate;
     private float _lastOutlineSoftness;
@@ -136,13 +137,10 @@ public class TextMeshProUGUISettings : UnityComponentSettingsBase, ICopyable<Tex
         if (includeText) {
             com.text = _lastText;
         }
-        com.color = UnityEngine.Color.white;
-        com.colorGradient = _lastColor;
+        ApplyColorValues(com);
         if (!string.IsNullOrEmpty(_lastFontKey) && UserResourceManager.TryGetFont(_lastFontKey, out var fontAsset)) {
             com.font = fontAsset;
         }
-        com.fontSize = _lastFontSize;
-        com.richText = _lastRichText;
         // Named sprite asset first; otherwise fall back to the project's default.
         TMP_SpriteAsset keyed = Overlayer.Resource.ResourceManager.FindSpriteAsset(_lastSpriteKey);
         if (keyed != null) {
@@ -154,11 +152,31 @@ public class TextMeshProUGUISettings : UnityComponentSettingsBase, ICopyable<Tex
             } catch {
             }
         }
+        ApplyMetricValues(com);
+        ApplyMaterialValues(com);
+    }
+
+    private void ApplyColorValues(TextMeshProUGUI com) {
+        com.color = UnityEngine.Color.white;
+        com.colorGradient = _lastColor;
+        com.enableVertexGradient = true;
+    }
+
+    private void ApplyMetricValues(TextMeshProUGUI com) {
+        com.fontSize = _lastFontSize;
+        com.richText = _lastRichText;
         com.alignment = _lastAlignment;
         TmpCompat.SetWrappingMode(com, _lastTextWrappingMode);
         com.lineSpacing = _lastLineSpacing;
         com.characterSpacing = _lastCharacterSpacing;
         com.wordSpacing = _lastWordSpacing;
+        com.overflowMode = _lastOverFlowMode;
+        com.enableAutoSizing = _lastAutoSize;
+        com.fontSizeMin = Mathf.Min(_lastFontSizeRange.x, _lastFontSizeRange.y);
+        com.fontSizeMax = Mathf.Max(_lastFontSizeRange.x, _lastFontSizeRange.y);
+    }
+
+    private void ApplyMaterialValues(TextMeshProUGUI com) {
         var mat = com.fontMaterial;
         if (mat != null && !_lastOutlineColor.SolidColor && !mat.HasProperty(ShaderUtilities.ID_OutlineTex)) {
             try {
@@ -211,11 +229,6 @@ public class TextMeshProUGUISettings : UnityComponentSettingsBase, ICopyable<Tex
         } else {
             mat.DisableKeyword(ShaderUtilities.Keyword_Underlay);
         }
-        com.overflowMode = _lastOverFlowMode;
-        com.enableAutoSizing = _lastAutoSize;
-        com.fontSizeMin = Mathf.Min(_lastFontSizeRange.x, _lastFontSizeRange.y);
-        com.fontSizeMax = Mathf.Max(_lastFontSizeRange.x, _lastFontSizeRange.y);
-        com.enableVertexGradient = true;
     }
 
     private Texture2D OutlineGradientTexture() {
@@ -224,7 +237,10 @@ public class TextMeshProUGUISettings : UnityComponentSettingsBase, ICopyable<Tex
                 filterMode = FilterMode.Bilinear,
                 wrapMode = TextureWrapMode.Clamp
             };
+        } else if (_uploadedOutlineColor.Equals(_lastOutlineColor)) {
+            return _outlineGradientTex;
         }
+        _uploadedOutlineColor = _lastOutlineColor;
         // Row 0 is the bottom of the texture.
 #if ML && IL2CPP
         _outlineGradientTex.SetPixels(new Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppStructArray<Color>([
@@ -320,39 +336,52 @@ public class TextMeshProUGUISettings : UnityComponentSettingsBase, ICopyable<Tex
         }
 
         RefreshEnabled(com);
-        bool changed = false;
         _lastText = Text.Value;
-        changed |= FxUtil.ApplyIfChanged(ref _lastColor, Color.Value, _ => { });
-        changed |= FxUtil.ApplyIfChanged(ref _lastFontKey, FontKey.Value, _ => { });
-        changed |= FxUtil.ApplyIfChanged(ref _lastSpriteKey, SpriteKey.Value, _ => { });
-        changed |= FxUtil.ApplyIfChanged(ref _lastFontSize, FontSize.Value, _ => { });
-        changed |= FxUtil.ApplyIfChanged(ref _lastRichText, RichText.Value, _ => { });
-        changed |= FxUtil.ApplyIfChanged(ref _lastAlignment, Alignment.Value, _ => { });
-        changed |= FxUtil.ApplyIfChanged(ref _lastTextWrappingMode, TextWrappingMode.Value, _ => { });
-        changed |= FxUtil.ApplyIfChanged(ref _lastLineSpacing, LineSpacing.Value, _ => { });
-        changed |= FxUtil.ApplyIfChanged(ref _lastCharacterSpacing, CharacterSpacing.Value, _ => { });
-        changed |= FxUtil.ApplyIfChanged(ref _lastWordSpacing, WordSpacing.Value, _ => { });
-        changed |= FxUtil.ApplyIfChanged(ref _lastEnableOutline, EnableOutline.Value, _ => { });
-        changed |= FxUtil.ApplyIfChanged(ref _lastOutlineColor, OutlineColor.Value, _ => { });
-        changed |= FxUtil.ApplyIfChanged(ref _lastOutlineWidth, OutlineWidth.Value, _ => { });
-        changed |= FxUtil.ApplyIfChanged(ref _lastFaceDilate, FaceDilate.Value, _ => { });
-        changed |= FxUtil.ApplyIfChanged(ref _lastOutlineSoftness, OutlineSoftness.Value, _ => { });
-        changed |= FxUtil.ApplyIfChanged(ref _lastEnableShadow, EnableShadow.Value, _ => { });
-        changed |= FxUtil.ApplyIfChanged(ref _lastShadowColor, ShadowColor.Value, _ => { });
-        changed |= FxUtil.ApplyIfChanged(ref _lastShadowOffset, ShadowOffset.Value, _ => { });
-        changed |= FxUtil.ApplyIfChanged(ref _lastShadowDilate, ShadowDilate.Value, _ => { });
-        changed |= FxUtil.ApplyIfChanged(ref _lastShadowSoftness, ShadowSoftness.Value, _ => { });
-        changed |= FxUtil.ApplyIfChanged(ref _lastOverFlowMode, OverFlowMode.Value, _ => { });
-        changed |= FxUtil.ApplyIfChanged(ref _lastAutoSize, AutoSize.Value, _ => { });
-        changed |= FxUtil.ApplyIfChanged(ref _lastFontSizeRange, FontSizeRange.Value, _ => { });
-        if (!changed) {
-            return;
-        }
+        bool asset = false;
+        asset |= FxUtil.Changed(ref _lastFontKey, FontKey.Value);
+        asset |= FxUtil.Changed(ref _lastSpriteKey, SpriteKey.Value);
+        bool color = FxUtil.Changed(ref _lastColor, Color.Value);
+        bool metrics = false;
+        metrics |= FxUtil.Changed(ref _lastFontSize, FontSize.Value);
+        metrics |= FxUtil.Changed(ref _lastRichText, RichText.Value);
+        metrics |= FxUtil.Changed(ref _lastAlignment, Alignment.Value);
+        metrics |= FxUtil.Changed(ref _lastTextWrappingMode, TextWrappingMode.Value);
+        metrics |= FxUtil.Changed(ref _lastLineSpacing, LineSpacing.Value);
+        metrics |= FxUtil.Changed(ref _lastCharacterSpacing, CharacterSpacing.Value);
+        metrics |= FxUtil.Changed(ref _lastWordSpacing, WordSpacing.Value);
+        metrics |= FxUtil.Changed(ref _lastOverFlowMode, OverFlowMode.Value);
+        metrics |= FxUtil.Changed(ref _lastAutoSize, AutoSize.Value);
+        metrics |= FxUtil.Changed(ref _lastFontSizeRange, FontSizeRange.Value);
+        bool material = false;
+        material |= FxUtil.Changed(ref _lastEnableOutline, EnableOutline.Value);
+        material |= FxUtil.Changed(ref _lastOutlineColor, OutlineColor.Value);
+        material |= FxUtil.Changed(ref _lastOutlineWidth, OutlineWidth.Value);
+        material |= FxUtil.Changed(ref _lastFaceDilate, FaceDilate.Value);
+        material |= FxUtil.Changed(ref _lastOutlineSoftness, OutlineSoftness.Value);
+        material |= FxUtil.Changed(ref _lastEnableShadow, EnableShadow.Value);
+        material |= FxUtil.Changed(ref _lastShadowColor, ShadowColor.Value);
+        material |= FxUtil.Changed(ref _lastShadowOffset, ShadowOffset.Value);
+        material |= FxUtil.Changed(ref _lastShadowDilate, ShadowDilate.Value);
+        material |= FxUtil.Changed(ref _lastShadowSoftness, ShadowSoftness.Value);
 
-        ApplyTextValues(com, false);
-        com.SetMaterialDirty();
-        com.SetVerticesDirty();
-        com.SetLayoutDirty();
+        // A new font brings its own material, so everything is applied again.
+        if (asset) {
+            ApplyTextValues(com, false);
+        } else {
+            if (color) ApplyColorValues(com);
+            if (metrics) ApplyMetricValues(com);
+            if (material) ApplyMaterialValues(com);
+        }
+        if (asset || material) {
+            com.SetMaterialDirty();
+        }
+        if (asset || color || metrics || material) {
+            com.SetVerticesDirty();
+        }
+        // Material changes can alter the mesh padding; layout-dirty makes TMP regenerate the mesh.
+        if (asset || metrics || material) {
+            com.SetLayoutDirty();
+        }
     }
 
     public override JToken Serialize() {

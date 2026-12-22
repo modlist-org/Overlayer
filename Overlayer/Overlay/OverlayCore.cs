@@ -373,9 +373,7 @@ public static class OverlayCore {
         }
 
         pendingLayoutRefreshes--;
-        foreach (var canvas in Canvases) {
-            canvas.RefreshLayouts();
-        }
+        OvCanvas.RefreshLayouts(Canvases);
     }
 
     public static void SaveAllCanvases() {

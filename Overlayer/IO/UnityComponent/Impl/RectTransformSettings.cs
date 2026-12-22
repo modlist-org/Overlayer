@@ -84,11 +84,11 @@ public class RectTransformSettings : UnityComponentSettingsBase, ICopyable<RectT
         _lastAnchorMin = AnchorMin.Value;
         _lastAnchorMax = AnchorMax.Value;
         _lastPivot = Pivot.Value;
-        _lastAnchoredPosition = AnchoredPosition.Value;
+        _lastAnchoredPosition = EvaluatePosition(out var overflowSize);
         _lastAnchoredPositionZ = AnchoredPositionZ.Value;
         _lastSizeDelta = SizeDelta.Value;
-        if (!SizeDelta.UseFx && TryPositionSizeOverflow(out var overflowSize)) {
-            _lastSizeDelta = overflowSize;
+        if (overflowSize.HasValue) {
+            _lastSizeDelta = overflowSize.Value;
         }
         var rotXY = RotationXY.Value;
         _lastRotationXY = rotXY;
@@ -164,7 +164,8 @@ public class RectTransformSettings : UnityComponentSettingsBase, ICopyable<RectT
         if (AnchorMax.HasFx) if (FxUtil.Changed(ref _lastAnchorMax, AnchorMax.Value)) com.anchorMax = _lastAnchorMax;
         if (Pivot.HasFx) if (FxUtil.Changed(ref _lastPivot, Pivot.Value)) com.pivot = _lastPivot;
         var position = com.anchoredPosition3D;
-        var xy = AnchoredPosition.HasFx ? AnchoredPosition.Value : new Vector2(position.x, position.y);
+        Vector2? overflowSize = null;
+        var xy = AnchoredPosition.HasFx ? EvaluatePosition(out overflowSize) : new Vector2(position.x, position.y);
         var z = AnchoredPositionZ.HasFx ? AnchoredPositionZ.Value : position.z;
         bool posChanged = AnchoredPosition.HasFx && !_lastAnchoredPosition.Equals(xy);
         bool zChanged = AnchoredPositionZ.HasFx && !_lastAnchoredPositionZ.Equals(z);
@@ -174,8 +175,7 @@ public class RectTransformSettings : UnityComponentSettingsBase, ICopyable<RectT
             com.anchoredPosition3D = new Vector3(_lastAnchoredPosition.x, _lastAnchoredPosition.y, _lastAnchoredPositionZ);
         }
         if (SizeDelta.HasFx) if (FxUtil.Changed(ref _lastSizeDelta, SizeDelta.Value)) com.sizeDelta = _lastSizeDelta;
-        if (!SizeDelta.UseFx && AnchoredPosition.HasFx && TryPositionSizeOverflow(out var overflowSize)
-            && FxUtil.Changed(ref _lastSizeDelta, overflowSize)) {
+        if (overflowSize.HasValue && FxUtil.Changed(ref _lastSizeDelta, overflowSize.Value)) {
             com.sizeDelta = _lastSizeDelta;
         }
         var angles = com.localEulerAngles;
@@ -221,25 +221,12 @@ public class RectTransformSettings : UnityComponentSettingsBase, ICopyable<RectT
         OffsetMax = IOUtils.ReadFx(token, nameof(OffsetMax), OffsetMax);
     }
 
-    private bool TryPositionSizeOverflow(out Vector2 size) {
-        size = default;
-        if (SizeDelta.UseFx || !AnchoredPosition.UseFx) {
-            return false;
-        }
-        try {
-            if (!FxValue.TryEvaluateJs(FxValue.WrapJsBlock(AnchoredPosition.Expression), out var result)) {
-                return false;
-            }
-            if (result is not System.Collections.IList list || list.Count < 4) {
-                return false;
-            }
-            size = new Vector2(
-                Convert.ToSingle(list[2], System.Globalization.CultureInfo.InvariantCulture),
-                Convert.ToSingle(list[3], System.Globalization.CultureInfo.InvariantCulture));
-            return true;
-        } catch {
-            return false;
-        }
+    // `[x, y, w, h]` in the position Fx also drives the size while SizeDelta has no Fx.
+    private Vector2 EvaluatePosition(out Vector2? overflowSize) {
+        FxConverters.Vector2Overflow = null;
+        var value = AnchoredPosition.Value;
+        overflowSize = SizeDelta.UseFx ? null : FxConverters.Vector2Overflow;
+        return value;
     }
 
     public RectTransformSettings Copy() {

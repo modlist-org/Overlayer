@@ -208,15 +208,26 @@ public class OvCanvas : ISettingsFile {
         ApplyConfig();
     }
 
-    internal void RefreshLayouts() {
-        ApplyConfig();
-        foreach (var obj in OvObjects) {
-            obj.RefreshLayout();
+    internal void RefreshLayouts() => RefreshLayouts([this]);
+
+    // ForceUpdateCanvases updates every canvas in the scene, so run it once per pass, not per canvas.
+    internal static void RefreshLayouts(IReadOnlyCollection<OvCanvas> canvases) {
+        if (canvases.Count == 0) {
+            return;
+        }
+
+        foreach (var canvas in canvases) {
+            canvas.ApplyConfig();
+            foreach (var obj in canvas.OvObjects) {
+                obj.RefreshLayout();
+            }
         }
 
         Canvas.ForceUpdateCanvases();
-        foreach (var obj in OvObjects) {
-            obj.RebuildLayout();
+        foreach (var canvas in canvases) {
+            foreach (var obj in canvas.OvObjects) {
+                obj.RebuildLayout();
+            }
         }
 
         Canvas.ForceUpdateCanvases();

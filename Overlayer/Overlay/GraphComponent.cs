@@ -37,9 +37,10 @@ public sealed class OvGraphComponent : MaskableGraphic {
     public Color FillColor = new(1f, 1f, 1f, 0.25f);
 
     private sealed class SampleRing {
-        private const int Capacity = 65536;
-        private const int Mask = Capacity - 1;
-        private readonly Vector2[] buf = new Vector2[Capacity];
+        private const int MaxCapacity = 65536;
+        // Length stays a power of two so Mask can wrap indices.
+        private Vector2[] buf = new Vector2[1024];
+        private int Mask => buf.Length - 1;
         private int head;
         private int count;
 
@@ -67,7 +68,14 @@ public sealed class OvGraphComponent : MaskableGraphic {
         }
 
         public void Push(Vector2 pt) {
-            if (count < Capacity) {
+            if (count == buf.Length && count < MaxCapacity) {
+                var grown = new Vector2[count * 2];
+                Array.Copy(buf, head, grown, 0, count - head);
+                Array.Copy(buf, 0, grown, count - head, head);
+                buf = grown;
+                head = 0;
+            }
+            if (count < buf.Length) {
                 buf[(head + count) & Mask] = pt;
                 count++;
             } else {

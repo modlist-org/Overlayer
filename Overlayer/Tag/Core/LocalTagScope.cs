@@ -41,7 +41,7 @@ public sealed class LocalTagScope {
     // completed=false (eval failed / backed off) keeps the previous tags.
     internal void End(bool completed) {
         Current = null;
-        if (completed) {
+        if (completed && entries.Count > 0) {
             foreach (var name in entries.Keys.Where(name => !seen.Contains(name)).ToList()) {
                 entries.Remove(name);
                 dirty = true;

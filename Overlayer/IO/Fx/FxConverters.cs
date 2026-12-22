@@ -61,8 +61,16 @@ public static class FxConverters {
 
     #region Parsers
 
+    // Elements 2 and 3 of the last `[x, y, w, h]` parsed on this thread, so a
+    // position can also set the size without running its JS a second time.
+    [ThreadStatic] internal static Vector2? Vector2Overflow;
+
     public static Vector2 ParseVector2(string raw) {
+        Vector2Overflow = null;
         if (TryJsArray(raw, out var a) && a.Length >= 2) {
+            if (a.Length >= 4) {
+                Vector2Overflow = new Vector2(a[2], a[3]);
+            }
             return new Vector2(a[0], a[1]);
         }
 
