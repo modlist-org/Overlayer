@@ -249,6 +249,10 @@ public sealed class GraphExpressionEngine : IDisposable {
             }
         }
 
+        if (tag.IsO5Script && !tag.IsStandIn) {
+            return () => tag.Script.TryGetNumber(out double value) ? value : 0.0;
+        }
+
         // Fallback
         return () => {
             try {

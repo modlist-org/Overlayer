@@ -27,9 +27,14 @@ public static unsafe class O5Fmt {
         return FallbackFormat(val, format, destination);
     }
 
-    public static string FormatString(double val, string format) {
+    /// <summary>Returns <paramref name="previous"/> itself when the text did not change (99.121 and 99.122 with F2).</summary>
+    [SkipLocalsInit]
+    public static string FormatString(double val, string format, string previous = null) {
         char* buf = stackalloc char[1024];
         int written = Format(val, format.AsSpan(), new Span<char>(buf, 1024));
+        if (previous != null && previous.Length == written && new ReadOnlySpan<char>(buf, written).SequenceEqual(previous.AsSpan())) {
+            return previous;
+        }
         return new string(buf, 0, written);
     }
 

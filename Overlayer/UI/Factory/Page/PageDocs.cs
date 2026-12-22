@@ -1014,12 +1014,13 @@ internal static class PageDocs {
         }
 
         var filterRow = UiStyle.HRow(barCard.rectTransform, 8f, 46f);
-        string[] filters = ["All", "Core", "Module", "JS"];
+        string[] filters = ["All", "Core", "Module", "JS", O5ScriptSource];
         string[] filterLabels = [
             Tr("DOCS_UI_FILTER_ALL", "All"),
             Tr("DOCS_UI_FILTER_CORE", "Core"),
             Tr("DOCS_UI_FILTER_MODULE", "Module"),
             "JS",
+            O5ScriptSource,
         ];
         for (int i = 0; i < filters.Length; i++) {
             string f = filters[i];
@@ -2813,10 +2814,13 @@ internal static class PageDocs {
         return false;
     }
 
+    private const string O5ScriptSource = "O5Script";
+
     private static bool MatchesExplorerFilter(TagCore tag, string filter) => filter switch {
         "Core" => !tag.IsJS && tag.Member?.DeclaringType?.Assembly == MainCore.Asm,
-        "Module" => !tag.IsJS && tag.Member?.DeclaringType?.Assembly != MainCore.Asm,
+        "Module" => !tag.IsJS && !tag.IsO5Script && tag.Member?.DeclaringType?.Assembly != MainCore.Asm,
         "JS" => tag.IsJS,
+        O5ScriptSource => tag.IsO5Script,
         _ => true,
     };
 
@@ -2827,12 +2831,16 @@ internal static class PageDocs {
 
     private static int SourceSortOrder(TagCore tag) {
         if (tag.IsJS) return 2;
+        if (tag.IsO5Script) return 3;
         return tag.Member?.DeclaringType?.Assembly == MainCore.Asm ? 0 : 1;
     }
 
     private static string GetTagSourceName(TagCore tag) {
         if (tag.IsJS) {
             return "JS";
+        }
+        if (tag.IsO5Script) {
+            return O5ScriptSource;
         }
         var asm = tag.Member?.DeclaringType?.Assembly;
         if (asm == null || asm == MainCore.Asm) {

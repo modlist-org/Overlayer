@@ -167,7 +167,7 @@ internal static partial class DocsContent {
         icon: UIIcon.MagnifyingGlass,
         spriteIcon: null,
         title: Tr("DOCS_EXP_CHAPTER_TITLE", "Tag List"),
-        subtitle: Tr("DOCS_EXP_CHAPTER_SUBTITLE", "Browse, search, and copy registered built-in, module, and JavaScript tags with live values"),
+        subtitle: Tr("DOCS_EXP_CHAPTER_SUBTITLE", "Browse, search, and copy registered built-in, module, JavaScript, and O5Script tags with live values"),
         special: DocSpecialKind.TagExplorer
     );
 }

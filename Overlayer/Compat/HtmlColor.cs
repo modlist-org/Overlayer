@@ -54,7 +54,7 @@ internal static class HtmlColor {
         }
     }
 
-    private static byte ToByte(float channel) {
+    internal static byte ToByte(float channel) {
         if (channel <= 0f) {
             return 0;
         }

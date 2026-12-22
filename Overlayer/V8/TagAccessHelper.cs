@@ -14,11 +14,8 @@ public class TagAccessHelper {
             while (count > 0 && args[count - 1] is Microsoft.ClearScript.Undefined) {
                 count--;
             }
-            if (args != null && count < args.Length) {
-                args = args.Take(count).ToArray();
-            }
             try {
-                var result = tag.Invoke(args);
+                var result = tag.InvokeFirst(args, count);
                 return result;
             } catch (ObjectDisposedException) {
                 // Engine was disposed by a concurrent script reload; quiet fallback.

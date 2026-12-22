@@ -5,6 +5,16 @@ namespace Overlayer.Core {
         private static readonly AsyncLocal<Overlayer.Tests.TestV8Host> host = new();
         public static Overlayer.Tests.TestV8Host V8 { get => host.Value; set => host.Value = value; }
         public static Translator Tr { get; } = new();
+        public static TestPaths Paths { get; } = new();
+        public static TestLog Log { get; } = new();
+        public sealed class TestPaths {
+            public string RootPath { get; } = Path.Combine(Path.GetTempPath(), "OverlayerTests", Guid.NewGuid().ToString("N"));
+            public string ModulePath => Path.Combine(RootPath, "Module");
+        }
+        public sealed class TestLog {
+            public void Wrn(string message) { }
+            public void Err(string message) { }
+        }
         public sealed class Translator {
             public string Get(string key, string fallback) => fallback;
         }
@@ -50,6 +60,13 @@ namespace Overlayer.Tag.Core {
 
 namespace Overlayer.Patch.Lazy {
     public static class LazyPatchController {
+        // Same throttle as production, without the patches.
+        private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, int> recentTouch = new(StringComparer.Ordinal);
+        public static void Touch(string name) {
+            int now = Environment.TickCount;
+            if (recentTouch.TryGetValue(name, out int last) && unchecked(now - last) is >= 0 and < 1000) return;
+            recentTouch[name] = now;
+        }
         public static void Sync(string[] names) { }
     }
 }

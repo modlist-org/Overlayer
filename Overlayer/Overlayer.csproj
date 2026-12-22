@@ -28,12 +28,23 @@
 		<O5KitConfiguration Condition="!$(Configuration.Contains('IL2CPP')) and !$(Configuration.Contains('Debug'))">Release_Mono</O5KitConfiguration>
 		<O5KitTargetFramework Condition="$(Configuration.Contains('IL2CPP'))">net6.0</O5KitTargetFramework>
 		<O5KitTargetFramework Condition="!$(Configuration.Contains('IL2CPP'))">netstandard2.0</O5KitTargetFramework>
+		<!-- O5Script (.o5s tag scripts): no game references, so plain Debug/Release. -->
+		<O5ScriptDir>$(MSBuildProjectDirectory)/../../O5Script/src/O5Script</O5ScriptDir>
+		<O5ScriptProject>$(O5ScriptDir)/O5Script.csproj</O5ScriptProject>
+		<O5ScriptConfiguration Condition="$(Configuration.Contains('Debug'))">Debug</O5ScriptConfiguration>
+		<O5ScriptConfiguration Condition="!$(Configuration.Contains('Debug'))">Release</O5ScriptConfiguration>
+		<O5ScriptTargetFramework Condition="$(Configuration.Contains('IL2CPP'))">netstandard2.1</O5ScriptTargetFramework>
+		<O5ScriptTargetFramework Condition="!$(Configuration.Contains('IL2CPP'))">netstandard2.0</O5ScriptTargetFramework>
 	</PropertyGroup>
 
 	<ItemGroup>
 		<ProjectReference Include="$(O5KitProject)">
 			<SetConfiguration>Configuration=$(O5KitConfiguration)</SetConfiguration>
 			<SetTargetFramework>TargetFramework=$(O5KitTargetFramework)</SetTargetFramework>
+		</ProjectReference>
+		<ProjectReference Include="$(O5ScriptProject)">
+			<SetConfiguration>Configuration=$(O5ScriptConfiguration)</SetConfiguration>
+			<SetTargetFramework>TargetFramework=$(O5ScriptTargetFramework)</SetTargetFramework>
 		</ProjectReference>
 	</ItemGroup>
 
@@ -342,6 +353,16 @@
 		</ItemGroup>
 		<Error Condition="'@(O5KitDll)' == ''" Text="O5Kit DLL not found among project reference outputs" />
 		<Copy SourceFiles="@(O5KitDll)" DestinationFolder="$(TargetGamePath)/UserLibs" SkipUnchangedFiles="true" />
+		<!-- The Windows native is libo5script.dll: o5script.dll and O5Script.dll are one file on a case-insensitive disk. -->
+		<ItemGroup>
+			<O5ScriptLib Include="@(ReferenceCopyLocalPaths)" Condition="'%(ReferenceCopyLocalPaths.Filename)%(ReferenceCopyLocalPaths.Extension)' == 'O5Script.dll'" />
+			<O5ScriptNativeLib Include="$(O5ScriptDir)/runtimes/libo5script.*" />
+		</ItemGroup>
+		<Error Condition="'@(O5ScriptLib)' == '' Or '@(O5ScriptNativeLib)' == ''" Text="O5Script.dll or its native libraries not found (build them with ../O5Script/native/build.sh)" />
+		<ItemGroup>
+			<O5ScriptLib Include="@(O5ScriptNativeLib)" />
+		</ItemGroup>
+		<Copy SourceFiles="@(O5ScriptLib)" DestinationFolder="$(TargetGamePath)/UserLibs" SkipUnchangedFiles="true" />
 		<ItemGroup>
 			<O5NativeLib Include="$(MSBuildProjectDirectory)/../../O5Kit/native/zig-out/lib/O5KitNative.*" />
 			<OvNativeLib Include="$(MSBuildProjectDirectory)/../native/zig-out/lib/OverlayerNative.*" />
@@ -405,6 +426,7 @@
 		<Delete Files="@(LegacySystemLib->'$(BuildOutputDir)\UserLibs\%(Filename)%(Extension)')" />
 		<MakeDir Directories="$(BuildOutputDir)\UserLibs" />
 		<Copy SourceFiles="@(O5KitDll)" DestinationFolder="$(BuildOutputDir)\UserLibs" SkipUnchangedFiles="true" />
+		<Copy SourceFiles="@(O5ScriptLib)" DestinationFolder="$(BuildOutputDir)\UserLibs" SkipUnchangedFiles="true" />
 		<Copy SourceFiles="@(O5NativeLib)" DestinationFolder="$(BuildOutputDir)\UserLibs" SkipUnchangedFiles="true" Condition="'@(O5NativeLib)' != ''" />
 		<Copy SourceFiles="@(OvNativeLib)" DestinationFolder="$(BuildOutputDir)\UserLibs" SkipUnchangedFiles="true" Condition="'@(OvNativeLib)' != ''" />
 		<Copy SourceFiles="@(NativeAlias)" DestinationFiles="@(NativeAlias->'$(BuildOutputDir)/UserLibs/%(Alias)')" SkipUnchangedFiles="true" />

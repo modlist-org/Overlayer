@@ -8,12 +8,18 @@ namespace Overlayer.KeyViewer;
 
 public static class KeyViewerInput {
     private static int cacheFrame = -1;
-    private static readonly Dictionary<KeyCode, bool> held = new();
+    // Keyed by the KeyCode's number: older Mono boxes enum keys.
+    private static readonly Dictionary<int, bool> held = new();
     private static readonly Dictionary<string, KeyCode> keyCache = new(StringComparer.OrdinalIgnoreCase);
     private static int kpsFrame = -1;
     private static double kpsCache;
-    private static readonly Dictionary<string, Dictionary<string, EaseState>> eased = new(StringComparer.Ordinal);
+    private static readonly Dictionary<string, EasedKeys> eased = new(StringComparer.Ordinal);
     private static int easedTotal;
+
+    private sealed class EasedKeys(string keyCodes) {
+        public readonly string[] Codes = string.IsNullOrWhiteSpace(keyCodes) ? [] : keyCodes.Split('|');
+        public readonly Dictionary<string, EaseState> Slots = new(StringComparer.Ordinal);
+    }
 
     private sealed class EaseState {
         public bool Initialized;
@@ -22,7 +28,6 @@ public static class KeyViewerInput {
         public float To;
         public float StartTime;
         public float Duration;
-        public string Ease = "Unset";
         public O5Ease EaseEnum = O5Ease.Linear;
         public int CacheFrame = -1;
         public double CacheValue;
@@ -55,7 +60,7 @@ public static class KeyViewerInput {
             cacheFrame = frame;
         }
 
-        if (held.TryGetValue(key, out bool isHeld)) {
+        if (held.TryGetValue((int)key, out bool isHeld)) {
             return isHeld;
         }
 
@@ -77,7 +82,7 @@ public static class KeyViewerInput {
             isHeld = false;
         }
 
-        held[key] = isHeld;
+        held[(int)key] = isHeld;
         return isHeld;
     }
 
@@ -101,26 +106,22 @@ public static class KeyViewerInput {
         if (string.IsNullOrEmpty(slot)) return ParseNumber(releasedValue);
 
         int frame = Time.frameCount;
-        if (!eased.TryGetValue(keyCodes ?? string.Empty, out var inner)) {
-            inner = new Dictionary<string, EaseState>(StringComparer.Ordinal);
-            eased[keyCodes ?? string.Empty] = inner;
+        if (!eased.TryGetValue(keyCodes ?? string.Empty, out var keys)) {
+            eased[keyCodes ?? string.Empty] = keys = new EasedKeys(keyCodes);
         }
-        if (!inner.TryGetValue(slot, out var state)) {
+        if (!keys.Slots.TryGetValue(slot, out var state)) {
             if (easedTotal > 8192) {
                 eased.Clear();
                 easedTotal = 0;
-                inner = new Dictionary<string, EaseState>(StringComparer.Ordinal);
-                eased[keyCodes ?? string.Empty] = inner;
+                eased[keyCodes ?? string.Empty] = keys = new EasedKeys(keyCodes);
             }
             state = new EaseState();
-            inner[slot] = state;
+            keys.Slots[slot] = state;
             easedTotal++;
         }
         if (state.CacheFrame == frame) return state.CacheValue;
 
-        float released = ParseNumber(releasedValue);
-        float pressed = ParseNumber(pressedValue);
-        bool isPressed = AnyKeyHeld(keyCodes);
+        bool isPressed = AnyKeyHeld(keys.Codes);
         // Unscaled clock: KeyViewer tweens keep running while the game is
         // paused (timeScale = 0 freezes Time.time/Time.deltaTime).
         float now = Time.unscaledTime;
@@ -128,20 +129,18 @@ public static class KeyViewerInput {
         if (!state.Initialized) {
             state.Initialized = true;
             state.Pressed = false;
-            state.From = released;
-            state.To = released;
+            state.From = state.To = ParseNumber(releasedValue);
             state.StartTime = now;
         }
 
         float current = Evaluate(state, now);
         if (isPressed != state.Pressed) {
             state.From = current;
-            state.To = isPressed ? pressed : released;
+            state.To = ParseNumber(isPressed ? pressedValue : releasedValue);
             state.StartTime = now;
             state.Pressed = isPressed;
             state.Duration = Math.Max(0f, ParseNumber(isPressed ? pressedDuration : releasedDuration));
-            state.Ease = isPressed ? pressedEase : releasedEase;
-            state.EaseEnum = ParseEase(state.Ease);
+            state.EaseEnum = ParseEase(isPressed ? pressedEase : releasedEase);
         }
 
         state.CacheValue = Evaluate(state, now);
@@ -149,9 +148,7 @@ public static class KeyViewerInput {
         return state.CacheValue;
     }
 
-    private static bool AnyKeyHeld(string keyCodes) {
-        if (string.IsNullOrWhiteSpace(keyCodes)) return false;
-        var codes = keyCodes.Split(new[]{'|'});
+    private static bool AnyKeyHeld(string[] codes) {
         for (int i = 0; i < codes.Length; i++) {
             if (IsKeyHeld(codes[i])) return true;
         }
@@ -165,15 +162,14 @@ public static class KeyViewerInput {
         return state.From + (state.To - state.From) * easedT;
     }
 
-    private static O5Ease ParseEase(string name) =>
+    internal static O5Ease ParseEase(string name) =>
         Enum.TryParse(name, true, out O5Ease ease) ? ease : O5Ease.Linear;
 
     public static float EaseProgress(string name, float t) {
         // Overlayer's Ease system is the O5Ease enum. It exposes no public
         // scalar evaluator, so curves are evaluated here dispatched on the
         // enum value (same LitMotion curve set O5Kit uses internally).
-        if (!Enum.TryParse(name, true, out O5Ease ease)) ease = O5Ease.Linear;
-        return EvaluateEase(ease, t);
+        return EvaluateEase(ParseEase(name), t);
     }
 
     private static float ParseNumber(string value) {
@@ -182,7 +178,7 @@ public static class KeyViewerInput {
             : 0f;
     }
 
-    private static float EvaluateEase(O5Ease ease, float t) {
+    internal static float EvaluateEase(O5Ease ease, float t) {
         float x = Math.Max(0f, Math.Min(1f, t));
         return ease switch {
             O5Ease.Linear => x,

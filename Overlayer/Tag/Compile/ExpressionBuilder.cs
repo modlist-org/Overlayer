@@ -55,6 +55,9 @@ public static class ExpressionBuilder {
     }
 
     private static Expression BuildBody(TagCore tag, ResolvedSignature sig, Expression[] values) {
+        if (tag.IsO5Script && !tag.IsStandIn) {
+            return ScriptCall(tag, sig);
+        }
         Expression call = tag.IsStandIn ? StandInCall(tag, values) : tag.MemberType switch {
             TagMemberType.Method => Expression.Call(
                 (MethodInfo)tag.Member,
@@ -97,30 +100,9 @@ public static class ExpressionBuilder {
             }
         } else if (tag.ReturnType == typeof(string)) {
             result = Expression.Coalesce(call, Expression.Constant(""));
-        } else if (MemoKeyType(tag.ReturnType) is Type keyType) {
+        } else if (MemoKeyType(tag.ReturnType) != null) {
             var value = Expression.Variable(tag.ReturnType, "value");
-            var key = Expression.Variable(keyType, "key");
-            var memoType = typeof(StringMemo<>).MakeGenericType(keyType);
-            var memo = Expression.Constant(Activator.CreateInstance(memoType));
-
-            result = Expression.Block(
-                [value, key],
-                Expression.Assign(value, call),
-                Expression.Assign(key, keyType == tag.ReturnType
-                    ? value
-                    : Expression.Call(
-                        typeof(BitConverter),
-                        nameof(BitConverter.DoubleToInt64Bits),
-                        Type.EmptyTypes,
-                        Expression.Convert(value, typeof(double))
-                    )),
-                Expression.Condition(
-                    Expression.Call(memo, memoType.GetMethod(nameof(StringMemo<>.Matches))!, key),
-                    Expression.Field(memo, memoType.GetField(nameof(StringMemo<>.Text))!),
-                    Expression.Call(memo, memoType.GetMethod(nameof(StringMemo<>.Store))!, key,
-                        FormatValue(tag.ReturnType, value, sig))
-                )
-            );
+            result = Expression.Block([value], Expression.Assign(value, call), Memoized(tag.ReturnType, value, sig));
         } else {
             result = FormatValue(tag.ReturnType, call, sig);
         }
@@ -128,7 +110,54 @@ public static class ExpressionBuilder {
         return result;
     }
 
-    private static Expression FormatValue(Type type, Expression value, ResolvedSignature sig) {
+    // Formats `value` only when it differs from the last one.
+    private static Expression Memoized(Type type, Expression value, ResolvedSignature sig) {
+        Type keyType = MemoKeyType(type);
+        var key = Expression.Variable(keyType, "key");
+        var memoType = typeof(StringMemo<>).MakeGenericType(keyType);
+        var memo = Expression.Constant(Activator.CreateInstance(memoType));
+        return Expression.Block(
+            [key],
+            Expression.Assign(key, keyType == type
+                ? value
+                : type.IsEnum ? Expression.Convert(value, keyType)
+                : Expression.Call(
+                    typeof(BitConverter),
+                    nameof(BitConverter.DoubleToInt64Bits),
+                    Type.EmptyTypes,
+                    Expression.Convert(value, typeof(double))
+                )),
+            Expression.Condition(
+                Expression.Call(memo, memoType.GetMethod(nameof(StringMemo<>.Matches))!, key),
+                Expression.Field(memo, memoType.GetField(nameof(StringMemo<>.Text))!),
+                Expression.Call(memo, memoType.GetMethod(nameof(StringMemo<>.Store))!, key,
+                    FormatValue(type, value, sig, Expression.Field(memo, memoType.GetField(nameof(StringMemo<>.Text))!)))
+            )
+        );
+    }
+
+    // A failed script renders as empty text, which a plain double could not express.
+    private static Expression ScriptCall(TagCore tag, ResolvedSignature sig) {
+        var script = Expression.Constant(tag.Script, typeof(O5ScriptTagSource));
+        if (tag.ReturnType == typeof(string)) {
+            return Expression.Call(script, nameof(O5ScriptTagSource.GetText), Type.EmptyTypes);
+        }
+        if (tag.ReturnType != typeof(double)) {
+            var result = new ScriptValueText(tag.Script, sig.HasFormat ? sig.Format : null);
+            return Expression.Call(Expression.Constant(result), nameof(ScriptValueText.Get), Type.EmptyTypes);
+        }
+        var value = Expression.Variable(typeof(double), "value");
+        return Expression.Block(
+            [value],
+            Expression.Condition(
+                Expression.Call(script, typeof(O5ScriptTagSource).GetMethod(nameof(O5ScriptTagSource.TryGetNumber))!, value),
+                Memoized(typeof(double), value, sig),
+                Expression.Constant(string.Empty)
+            )
+        );
+    }
+
+    private static Expression FormatValue(Type type, Expression value, ResolvedSignature sig, Expression previous = null) {
         if (sig.HasFormat && IsNumeric(type) && Overlayer.Native.O5Fmt.IsSupported) {
             var toDouble = Expression.Convert(value, typeof(double));
             return Expression.Call(
@@ -136,7 +165,8 @@ public static class ExpressionBuilder {
                 nameof(Overlayer.Native.O5Fmt.FormatString),
                 Type.EmptyTypes,
                 toDouble,
-                Expression.Constant(sig.Format)
+                Expression.Constant(sig.Format),
+                previous ?? Expression.Constant(null, typeof(string))
             );
         }
 
@@ -176,7 +206,7 @@ public static class ExpressionBuilder {
         type == typeof(byte) || type == typeof(sbyte);
 
     private static Type MemoKeyType(Type type) {
-        if (type == typeof(double) || type == typeof(float)) {
+        if (type == typeof(double) || type == typeof(float) || type.IsEnum) {
             return typeof(long);
         }
         return type == typeof(int) || type == typeof(long) || type == typeof(uint)
@@ -199,6 +229,24 @@ public static class ExpressionBuilder {
         }
 
         return list;
+    }
+}
+
+/// <summary>Text of a script tag that returns a number or a text; only a changed number is formatted.</summary>
+public sealed class ScriptValueText(O5ScriptTagSource script, string format) {
+    private readonly StringMemo<long> memo = new();
+
+    public string Get() {
+        if (!script.TryEvaluate(out double number, out string text)) {
+            return string.Empty;
+        }
+        if (text != null) {
+            return text;
+        }
+        long key = BitConverter.DoubleToInt64Bits(number);
+        return memo.Matches(key) ? memo.Text : memo.Store(key, format == null
+            ? JsResultFormatter.ToDisplayString(number)
+            : JsResultFormatter.ToFormattedString(number, format));
     }
 }
 

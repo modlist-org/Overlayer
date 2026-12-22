@@ -14,8 +14,8 @@
 #   dist/Overlayer_ML_IL2CPP_linux.zip
 #   dist/Overlayer_ML_IL2CPP_mac.zip
 #
-# NOTE: NFD natives (nfd.dll / libnfd.so / libnfd.dylib) and ClearScriptV8.win-x64.dll
-# are kept in linux/mac zips so Proton/Wine titles work out of the box.
+# NOTE: NFD natives (nfd.dll / libnfd.so / libnfd.dylib), ClearScriptV8.win-x64.dll and
+# libo5script.dll are kept in linux/mac zips so Proton/Wine titles work out of the box.
 # Top-level zip layout: Mods/ UserLibs/ UserData/  (extract straight into the game root)
 set -euo pipefail
 
@@ -62,6 +62,13 @@ pack_variant() {
         exit 1
     fi
 
+    for f in O5Script.dll libo5script.dll libo5script.so; do
+        if [[ ! -f "$src/UserLibs/$f" ]]; then
+            echo "error: UserLibs/$f missing in $src" >&2
+            exit 1
+        fi
+    done
+
     rm -f "$DIST/${prefix}_win.zip" "$DIST/${prefix}_linux.zip" "$DIST/${prefix}_mac.zip"
 
     # --- win ---
@@ -77,6 +84,7 @@ pack_variant() {
           "$WORK"/linux/UserLibs/*Native.mac.dylib \
           "$WORK"/linux/UserLibs/libo5native.dylib \
           "$WORK"/linux/UserLibs/liboverlayernative.dylib \
+          "$WORK"/linux/UserLibs/libo5script.dylib \
           "$WORK"/linux/UserLibs/System.Security.Cryptography.Native.Apple.dylib \
           "$WORK"/linux/UserLibs/O5Kit.dll
     (cd "$WORK/linux" && zip -qr "$DIST/${prefix}_linux.zip" Mods UserData UserLibs)
@@ -89,6 +97,7 @@ pack_variant() {
           "$WORK"/mac/UserLibs/*Native.linux.so* \
           "$WORK"/mac/UserLibs/libo5native.so* \
           "$WORK"/mac/UserLibs/liboverlayernative.so* \
+          "$WORK"/mac/UserLibs/libo5script.so* \
           "$WORK"/mac/UserLibs/System.Security.Cryptography.Native.OpenSsl.so* \
           "$WORK"/mac/UserLibs/O5Kit.dll
     (cd "$WORK/mac" && zip -qr "$DIST/${prefix}_mac.zip" Mods UserData UserLibs)

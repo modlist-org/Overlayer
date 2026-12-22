@@ -30,7 +30,7 @@ internal static partial class DocsContent {
                 (Tr("DOCS_WS_PAGE_EASING", "Easing"), Tr("DOCS_WS_PAGE_EASING_DESC",
                     "A visual curve editor. Saved curves are written to Easings.json and are available by name in any ease argument")),
                 (Tr("DOCS_WS_PAGE_JS", "JS"), Tr("DOCS_WS_PAGE_JS_DESC",
-                    "Lists the scripts in JS/Script, grouped by folder. Supports per-file and per-folder toggles, Reload All, Open Folder, and Auto Reload. Scripts that failed to load are shown in red with the error on hover, alongside tag and patch counts")),
+                    "Lists the scripts in JS/Script, grouped by folder. Supports per-file and per-folder toggles, Reload All, Open Folder, and Auto Reload. Scripts that failed to load are shown in red with the error on hover, alongside tag and patch counts. .o5s scripts are listed below the .js files")),
                 (Tr("DOCS_WS_PAGE_DOCS", "Docs"), Tr("DOCS_WS_PAGE_DOCS_DESC",
                     "This wiki: global search, live counters on the overview, a tag sandbox with diagnostics, and a tag explorer that displays live values and copies a tag on click")),
                 (Tr("DOCS_WS_PAGE_TUTORIAL", "Tutorial"), Tr("DOCS_WS_PAGE_TUTORIAL_DESC",

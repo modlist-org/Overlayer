@@ -32,6 +32,7 @@ public static class MainCore {
     public static IOverlayerHost Host => Runtime.Host;
     public static UnityEngine.GameObject Root => Runtime.RootObject;
     public static V8Manager V8 => Runtime.V8Manager;
+    public static O5S.O5ScriptManager O5Script => Runtime.O5ScriptManager;
     public static ModuleService ModuleService => Runtime.ModuleService;
     public static CameraManager Cam => Runtime.CameraManager;
     public static bool IsModEnabled => Runtime.State.IsEnabled;

@@ -3,6 +3,7 @@ using Overlayer.Compat;
 using Overlayer.Core;
 using Overlayer.IO;
 using Overlayer.Localization;
+using Overlayer.O5S;
 using Overlayer.Package;
 using Overlayer.UI.Utility;
 using Overlayer.V8.Scripting.Diagnostic;
@@ -55,7 +56,8 @@ internal static class PageJS {
         toolbarLayout.childForceExpandHeight = false;
         toolbarLayout.childAlignment = TextAnchor.MiddleLeft;
         ToolbarButton(toolbar, "JS_RELOAD_ALL", "Reload All", "js_reload_all", ReloadAll);
-        ToolbarButton(toolbar, "JS_OPEN_FOLDER", "Open Folder", "js_open_folder", OpenFolder);
+        ToolbarButton(toolbar, "JS_OPEN_FOLDER", "Open Folder", "js_open_folder", () => OpenFolder(MainCore.V8.ScriptFolderPath));
+        ToolbarButton(toolbar, "O5S_OPEN_FOLDER", "Open .o5s Folder", "o5s_open_folder", () => OpenFolder(MainCore.O5Script.ScriptFolderPath));
 
         RectTransform toggleRow = O5Factory.Row(O5KitAdapters.Ctx, root, 50f);
         CoreSettings defSet = new();
@@ -63,6 +65,7 @@ internal static class PageJS {
                 MainCore.Conf.EnableJSScriptWatcher = toggle;
                 MainCore.ConfMgr.RequestSave();
                 MainCore.V8.UpdateWatcher();
+                MainCore.O5Script.UpdateWatcher();
             }, Text = T("JS_AUTO_RELOAD", "Auto Reload") });
         autoToggle.Label.gameObject.AddComponent<TextLocalization>().Init("JS_AUTO_RELOAD", "Auto Reload");
 
@@ -86,6 +89,7 @@ internal static class PageJS {
             }
         };
         MainCore.V8.OnScriptsReloaded += QueueRefresh;
+        MainCore.O5Script.OnReloaded += QueueRefresh;
 
         Refresh();
     }
@@ -138,6 +142,7 @@ internal static class PageJS {
     private static async Task ReloadAllAsync() {
         try {
             await MainCore.V8.ReloadScriptsAsync();
+            await MainCore.O5Script.ReloadAsync();
         } catch (Exception e) {
             MainCore.Log.Err($"[JS] Reload failed: {e.Message}");
         } finally {
@@ -235,9 +240,9 @@ internal static class PageJS {
         });
     }
 
-    private static void OpenFolder() {
+    private static void OpenFolder(string path) {
         try {
-            Application.OpenURL("file://" + MainCore.V8.ScriptFolderPath);
+            Application.OpenURL("file://" + path);
         } catch (Exception e) {
             MainCore.Log.Err($"[JS] Cannot open script folder: {e.Message}");
         }
@@ -274,14 +279,88 @@ internal static class PageJS {
                 BuildFileRow(file, MainCore.V8.IsScriptEnabled(file), inFolder);
             }
         }
+        int o5sErrors = BuildO5ScriptRows();
         if (diagText != null) {
-            int errors = MainCore.V8.LoaderDiagnostics.Count(d => !O5cpFormat.IsPackageScript(d.FilePath));
+            int errors = MainCore.V8.LoaderDiagnostics.Count(d => !O5cpFormat.IsPackageScript(d.FilePath)) + o5sErrors;
             diagText.text = errors == 0
                 ? T("JS_NO_ERRORS", "No script errors.")
                 : T("JS_ERROR_COUNT", "{0} script errors (see log).", errors);
         }
         LayoutRebuilder.ForceRebuildLayoutImmediate(listContent);
     }
+
+    /// <summary>Lists .o5s scripts below the .js ones. Returns how many errors they have.</summary>
+    private static int BuildO5ScriptRows() {
+        var manager = MainCore.O5Script;
+        string[] files;
+        try {
+            files = O5ScriptManager.FindScripts(manager.ScriptFolderPath);
+        } catch {
+            files = [];
+        }
+        if (files.Length == 0) {
+            return 0;
+        }
+        var heading = CreateText(listContent, "O5Script", 22f, TextAlignmentOptions.BottomLeft);
+        heading.gameObject.AddComponent<LayoutElement>().minHeight = 44f;
+        if (!manager.IsAvailable) {
+            var message = CreateText(listContent, T("O5S_UNAVAILABLE", "The O5Script native library is missing or outdated. .o5s scripts are disabled"), 20f, TextAlignmentOptions.Left);
+            message.color = UIColors.SoftRed;
+            message.gameObject.AddComponent<LayoutElement>().minHeight = 44f;
+            return 1;
+        }
+        var diagnostics = manager.Diagnostics;
+        foreach (string file in files) {
+            BuildO5ScriptRow(file, [.. diagnostics.Where(d => d.FilePath == file)]);
+        }
+        return diagnostics.Count(d => d.IsError);
+    }
+
+    private static void BuildO5ScriptRow(string file, O5ScriptDiagnostic[] diagnostics) {
+        RectTransform row = O5Factory.Row(O5KitAdapters.Ctx, listContent, 44f);
+        var layout = row.gameObject.AddComponent<HorizontalLayoutGroup>();
+        layout.spacing = 8f;
+        layout.childControlWidth = true;
+        layout.childControlHeight = true;
+        layout.childForceExpandWidth = false;
+        layout.childForceExpandHeight = true;
+
+        var name = CreateText(row, JSScriptLoader.RelativeName(MainCore.O5Script.ScriptFolderPath, file), 22f, TextAlignmentOptions.Left);
+        name.gameObject.AddComponent<LayoutElement>().flexibleWidth = 1f;
+        var status = CreateText(row, string.Empty, 22f, TextAlignmentOptions.Right);
+        status.gameObject.AddComponent<LayoutElement>().minWidth = 190f;
+
+        int tags = MainCore.O5Script.ScriptFileTags(file).Count;
+        bool failed = diagnostics.Any(d => d.IsError);
+        status.text = failed
+            ? T("JS_LOAD_FAILED", "Error")
+            : diagnostics.Length > 0
+                ? T("O5S_WARNING", "Warning")
+                : T("O5S_COUNTS", "{0} tags", tags);
+        if (diagnostics.Length == 0) {
+            return;
+        }
+        var color = failed ? UIColors.SoftRed : UIColors.ObjectActiveMathWarn;
+        name.color = color;
+        status.color = color;
+        string details = string.Join("\n", diagnostics.Take(5).Select(Describe));
+        if (tags > 0 && diagnostics.Any(d => d.Id is O5ScriptDiagnosticId.CompileError or O5ScriptDiagnosticId.ReadFailed or O5ScriptDiagnosticId.SetupFailed)) {
+            details += "\n" + T("O5S_KEEPS_PREVIOUS", "The previous version stays active");
+        }
+        name.raycastTarget = true;
+        name.transform.AddToolTip(O5KitAdapters.Ctx, () => details);
+    }
+
+    private static string Describe(O5ScriptDiagnostic diagnostic) => diagnostic.Id switch {
+        O5ScriptDiagnosticId.CompileError => T("O5S_DIAG_COMPILE", "Line {1}: {0}", diagnostic.Data),
+        O5ScriptDiagnosticId.ReadFailed => T("O5S_DIAG_READ", "The file cannot be read"),
+        O5ScriptDiagnosticId.SetupFailed => T("O5S_DIAG_SETUP", "Top-level code failed: {0}", diagnostic.Data),
+        O5ScriptDiagnosticId.DuplicateTag => T("O5S_DIAG_DUPLICATE", "Tag {0} is already registered elsewhere", diagnostic.Data),
+        O5ScriptDiagnosticId.MissingHostTag => T("O5S_DIAG_MISSING", "Tag #{0} does not exist and reads as empty", diagnostic.Data),
+        O5ScriptDiagnosticId.HostTagNeedsArguments => T("O5S_DIAG_ARGUMENTS", "Tag #{0} requires arguments and cannot be read", diagnostic.Data),
+        O5ScriptDiagnosticId.RuntimeError => T("O5S_DIAG_RUNTIME", "Tag {0} failed: {1}", diagnostic.Data),
+        _ => diagnostic.ToString(),
+    };
 
     private static string FolderOf(string relativeName) {
         int slash = relativeName.LastIndexOf('/');

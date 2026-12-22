@@ -75,7 +75,8 @@ public static class SignatureResolver {
         if (format != null) {
             bool valid;
             Exception e;
-            if (tag.IsJS) {
+            // An .o5s tag that returns either type is checked like a JS one.
+            if (tag.IsJS || (tag.IsO5Script && tag.ReturnType == typeof(object))) {
                 valid = FormatValidator.TryValidateJs(format, out e);
             } else {
                 valid = FormatValidator.TryValidate(tag.ReturnType, format, out e);

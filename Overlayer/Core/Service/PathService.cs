@@ -8,6 +8,7 @@ public sealed class PathService(string rootPath) {
     public string TempPath => Path.Combine(RootPath, "Temp");
     public string ModulePath => Path.Combine(RootPath, "Module");
     public string JSPath => Path.Combine(RootPath, "JS");
+    public string O5ScriptPath => Path.Combine(RootPath, "O5Script");
 
     public string UserResourcePath => Path.Combine(RootPath, "UserResources.json");
     public string UserImagePath => Path.Combine(RootPath, "Resources", "Images");
@@ -21,6 +22,7 @@ public sealed class PathService(string rootPath) {
         Directory.CreateDirectory(TempPath);
         Directory.CreateDirectory(ModulePath);
         Directory.CreateDirectory(JSPath);
+        Directory.CreateDirectory(O5ScriptPath);
         Directory.CreateDirectory(UserImagePath);
         Directory.CreateDirectory(UserFontPath);
         Directory.CreateDirectory(PackagesPath);

@@ -7,7 +7,7 @@
 #
 # Steps:
 #   1. Validate the tag and check that the code version matches it
-#   2. Check out O5Kit (sibling ProjectReference, not a submodule) + stage
+#   2. Check out O5Kit and O5Script (sibling ProjectReferences, not submodules) + stage
 #      the checked-in O5Dev reference DLLs (tool/build-refs/{mono,il2cpp}/)
 #   3. Run the unit tests, then build Release_ML (Mono) and Release_ML_IL2CPP (IL2CPP)
 #   4. Assemble Overlayer_ML_{win,linux,mac}.zip and Overlayer_ML_IL2CPP_{win,linux,mac}.zip
@@ -78,13 +78,27 @@ jobs:
           mv O5Kit-tmp ../O5Kit
           ls ../O5Kit/src/O5Kit/O5Kit.csproj ../O5Kit/lib/LitMotion/src/LitMotion/Assets/LitMotion/Runtime/LMotion.Create.cs
 
+      - name: Checkout O5Script
+        # Sibling ProjectReference like O5Kit. Its native libraries are checked in.
+        uses: actions/checkout@v4
+        with:
+          repository: modlist-org/O5Script
+          path: O5Script-tmp
+          fetch-depth: 1
+
+      - name: Move O5Script next to checkout
+        run: |
+          rm -rf ../O5Script
+          mv O5Script-tmp ../O5Script
+          ls ../O5Script/src/O5Script/O5Script.csproj ../O5Script/src/O5Script/runtimes/libo5script.{so,dll}
+
       - name: Setup .NET
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
 
       - name: Run unit tests
-        # Needs the sibling O5Kit checkout. Native-only tests are skipped: CI does not build the zig libs.
+        # Needs the sibling O5Kit and O5Script checkouts. Native-only tests are skipped: CI does not build the zig libs.
         run: ./test.sh --nologo
 
       - name: Restore O5Dev reference DLLs (Mono + IL2CPP)

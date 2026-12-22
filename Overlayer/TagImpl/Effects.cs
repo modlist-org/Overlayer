@@ -13,12 +13,19 @@ public static class Effects {
         internal double StartedAt;
     }
 
-    private static readonly Dictionary<string, AnimationState> easedValues = [];
-    private static readonly Dictionary<string, AnimationState> movingValues = [];
+    private sealed class AnimationStates {
+        internal readonly Dictionary<string, AnimationState> Shared = [];
+        // By LocalTagSet.Id.
+        internal readonly Dictionary<long, Dictionary<string, AnimationState>> Local = [];
+    }
+
+    private static readonly AnimationStates easedValues = new();
+    private static readonly AnimationStates movingValues = new();
 
     private sealed class ColorRangeMemo {
         internal int ProgressBits;
         internal int MaxLength;
+        internal int Rgba;
         internal string Result;
     }
 
@@ -128,6 +135,13 @@ public static class Effects {
         }
 
         Color color = Color.LerpUnclamped(from, to, progress);
+        int rgba = ToRgba(color);
+        lock (colorCacheLock) {
+            if (colorRangeMemos.TryGetValue(memoKey, out ColorRangeMemo memo) && memo.Rgba == rgba && memo.MaxLength == maxLength) {
+                memo.ProgressBits = progressBits;
+                return memo.Result;
+            }
+        }
         string result = fromAlpha || toAlpha
 #if ML && IL2CPP
             ? Overlayer.Compat.HtmlColor.ToHtmlStringRGBA(color)
@@ -146,10 +160,21 @@ public static class Effects {
             }
             memo.ProgressBits = progressBits;
             memo.MaxLength = maxLength;
+            memo.Rgba = rgba;
             memo.Result = result;
         }
         return result;
     }
+
+    // The bytes ToHtmlString writes, so equal values mean equal text.
+    private static int ToRgba(Color color) =>
+        (ToByte(color.r) << 24) | (ToByte(color.g) << 16) | (ToByte(color.b) << 8) | ToByte(color.a);
+
+#if ML && IL2CPP
+    private static int ToByte(float channel) => Overlayer.Compat.HtmlColor.ToByte(channel);
+#else
+    private static int ToByte(float channel) => Mathf.Clamp(Mathf.RoundToInt(channel * 255f), 0, 255);
+#endif
 
     internal static bool TryColorRangeProgress(string tagName, double minimum, double maximum, string ease, out float progress)
         => TryColorRangeProgress(tagName, minimum, maximum, ResolveEase(ease), out progress);
@@ -195,10 +220,11 @@ public static class Effects {
         return startSize + ((endSize - startSize) * eased);
     }
 
-    private static AnimationState GetState(Dictionary<string, AnimationState> states, string key, double value) {
+    private static AnimationState GetState(AnimationStates all, string key, double value) {
+        var states = all.Shared;
         // A text with its own tags (a HUD preview with made-up values) animates on its own.
-        if (LocalTagSet.Current is { } locals) {
-            key = string.Concat(key, "\0", locals.Id.ToString());
+        if (LocalTagSet.Current is { } locals && !all.Local.TryGetValue(locals.Id, out states)) {
+            all.Local[locals.Id] = states = [];
         }
         if (!states.TryGetValue(key, out AnimationState state)) {
             state = new AnimationState {
@@ -288,7 +314,49 @@ public static class Effects {
 
     private sealed class Binding(TagCore tag, object[] args) {
         public readonly TagCore Tag = tag;
-        public readonly object[] Args = args;
+        // Integers convert to double exactly like their text parses.
+        private readonly Func<double> number = ExprCore.IsNumeric(tag.ReturnType) && tag.ReturnType != typeof(float)
+            ? tag.CreateReader<double>(args) : null;
+        private readonly Func<float> single = tag.ReturnType == typeof(float) ? tag.CreateReader<float>(args) : null;
+        private bool hasParsed;
+        private float parsedFrom;
+        private double parsed;
+
+        public bool TryRead(out double value) {
+            if (number != null) {
+                value = number();
+                return true;
+            }
+            if (single != null) {
+                return TryParse(single(), out value);
+            }
+            if (Tag.IsO5Script && !Tag.IsStandIn) {
+                value = 0;
+                return Tag.Script.TryEvaluate(out value, out string text) && (text == null || double.TryParse(text, out value));
+            }
+            object result = Tag.InvokeNormalized(args);
+            if (result is double d) {
+                value = d;
+                return true;
+            }
+            value = 0;
+            return result != null && double.TryParse(result.ToString(), out value);
+        }
+
+        // 0.1f reads as 0.1, not 0.10000000149.
+        private bool TryParse(float source, out double value) {
+            lock (this) {
+                if (hasParsed && source.Equals(parsedFrom)) {
+                    value = parsed;
+                    return true;
+                }
+                if (!double.TryParse(source.ToString(), out value)) {
+                    return false;
+                }
+                (hasParsed, parsedFrom, parsed) = (true, source, value);
+                return true;
+            }
+        }
     }
 
     private static readonly Dictionary<string, NumberSource> numberSources = [];
@@ -325,14 +393,9 @@ public static class Effects {
                 source.Bound = bound = new Binding(tag, tag.NormalizeForInvoke(args));
             }
 
-            object result = tag.InvokeNormalized(bound.Args);
-            // Hot path: value tags return double; skip ToString+parse entirely.
-            if (result is double d) {
-                value = d;
-                return true;
-            }
-            return result != null && double.TryParse(result.ToString(), out value);
+            return bound.TryRead(out value);
         } catch {
+            value = 0;
             return false;
         }
     }

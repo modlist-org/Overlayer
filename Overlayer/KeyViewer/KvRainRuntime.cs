@@ -1,4 +1,5 @@
 using Newtonsoft.Json.Linq;
+using O5Kit.Core;
 using Overlayer.Core;
 using Overlayer.IO.User;
 using Overlayer.Overlay;
@@ -157,8 +158,11 @@ public sealed class KvRainController : MonoBehaviour {
         public Color StartColor, TargetColor;
         public float StyleStart;
         public float OffsetDuration, ScaleDuration, RotationDuration, ColorDuration;
-        public string OffsetEase, ScaleEase, RotationEase, ColorEase;
+        public O5Ease OffsetEase, ScaleEase, RotationEase, ColorEase;
         public KvGColor StartGradient, TargetGradient;
+        // What the gradient component shows. Rewritten while it animates, never used as a start or target.
+        public readonly KvGColor CurrentGradient = new KvGColor();
+        public bool GradientSettled;
     }
 
     private RectTransform keyRect;
@@ -186,6 +190,22 @@ public sealed class KvRainController : MonoBehaviour {
     private int nextSprite;
     private bool previousPressed;
     private bool initialized;
+    private MotionArguments maskOffsetX, maskOffsetY;
+    // The setter makes every child recalculate its clipping, even for the same value.
+    private int maskSoftness;
+
+    // KV_EaseScalar takes strings; made once, not every frame.
+    private readonly struct MotionArguments(string slot, float released, float pressed, KvEase releasedEase, KvEase pressedEase) {
+        private readonly string slot = slot;
+        private readonly string released = Text(released), pressed = Text(pressed);
+        private readonly string releasedDuration = Text(releasedEase.Duration), pressedDuration = Text(pressedEase.Duration);
+        private readonly string releasedEase = releasedEase.Type, pressedEase = pressedEase.Type;
+
+        private static string Text(float value) => value.ToString("R", CultureInfo.InvariantCulture);
+
+        public float Evaluate(string keyCode) => (float)KeyViewerInput.EaseScalar(keyCode, slot, released, pressed,
+            pressedDuration, pressedEase, releasedDuration, releasedEase);
+    }
 
     public void Initialize(JObject entry, float keySpacing) {
         if (initialized || entry == null) return;
@@ -230,6 +250,10 @@ public sealed class KvRainController : MonoBehaviour {
             maskAnchor = vec["Anchor"]?.Value<string>() ?? maskAnchor;
         }
         rainColor = ReadColorMotion(objConfig?["Color"]);
+        maskOffsetX = new MotionArguments("rain.mask.offset.x", rainOffset.Released.x, rainOffset.Pressed.x,
+            rainOffset.ReleasedEase, rainOffset.PressedEase);
+        maskOffsetY = new MotionArguments("rain.mask.offset.y", rainOffset.Released.y, rainOffset.Pressed.y,
+            rainOffset.ReleasedEase, rainOffset.PressedEase);
 
         if (entry["Images"] is JArray images) {
             foreach (var item in images.OfType<JObject>()) spriteKeys.Add(item["SpriteKey"]?.Value<string>() ?? string.Empty);
@@ -361,12 +385,12 @@ public sealed class KvRainController : MonoBehaviour {
         float width = keySize.x;
         float height = keySize.y;
         Vector2 maskScale = pressed ? rainScale.Pressed : rainScale.Released;
-        Vector2 maskOffset = CurrentMotion(rainOffset, "rain.mask.offset");
+        Vector2 maskOffset = new Vector2(maskOffsetX.Evaluate(keyCode), maskOffsetY.Evaluate(keyCode));
         if (direction == "Up" || direction == "Down") {
             maskRect.sizeDelta = new Vector2(
                 maskScale.x > 0f ? keySize.x * maskScale.x : keySize.x,
                 soft + (pressed ? lengthPressed : lengthReleased));
-            mask.softness = new Vector2Int(0, soft);
+            if (soft != maskSoftness) mask.softness = new Vector2Int(0, soft);
             float y = direction == "Up" ? height / 2f - soft + spacing : -(height / 2f - soft + spacing);
             // KeyViewer assigns the mask world position (offset + key world
             // position), not a parent-space position, so rotated or scaled
@@ -376,10 +400,11 @@ public sealed class KvRainController : MonoBehaviour {
             maskRect.sizeDelta = new Vector2(
                 soft + (pressed ? lengthPressed : lengthReleased),
                 maskScale.y > 0f ? keySize.y * maskScale.y : keySize.y);
-            mask.softness = new Vector2Int(soft, 0);
+            if (soft != maskSoftness) mask.softness = new Vector2Int(soft, 0);
             float x = direction == "Right" ? width / 2f - soft + spacing : -(width / 2f - soft + spacing);
             maskRect.position = keyRect.position + new Vector3(x + maskOffset.x, 0f + maskOffset.y, 0f);
         }
+        maskSoftness = soft;
     }
 
     private static string CanonicalDirection(string raw) {
@@ -449,20 +474,6 @@ public sealed class KvRainController : MonoBehaviour {
         return new Vector2(0f, distance);
     }
 
-    private Vector2 CurrentMotion(KvMotion2 motion, string slot) {
-        double x = KeyViewerInput.EaseScalar(keyCode, slot + ".x",
-            motion.Released.x.ToString("R", CultureInfo.InvariantCulture),
-            motion.Pressed.x.ToString("R", CultureInfo.InvariantCulture),
-            motion.PressedEase.Duration.ToString("R", CultureInfo.InvariantCulture), motion.PressedEase.Type,
-            motion.ReleasedEase.Duration.ToString("R", CultureInfo.InvariantCulture), motion.ReleasedEase.Type);
-        double y = KeyViewerInput.EaseScalar(keyCode, slot + ".y",
-            motion.Released.y.ToString("R", CultureInfo.InvariantCulture),
-            motion.Pressed.y.ToString("R", CultureInfo.InvariantCulture),
-            motion.PressedEase.Duration.ToString("R", CultureInfo.InvariantCulture), motion.PressedEase.Type,
-            motion.ReleasedEase.Duration.ToString("R", CultureInfo.InvariantCulture), motion.ReleasedEase.Type);
-        return new Vector2((float)x, (float)y);
-    }
-
     private void SetAnchor(string anchor) {
         switch (anchor) {
             case "TopLeft": SetAnchors(new Vector2(0, 1), new Vector2(0, 1)); break;
@@ -517,6 +528,8 @@ public sealed class KvRainController : MonoBehaviour {
 
     private void SetStyle(Particle particle, bool pressed, bool immediate) {
         var current = CurrentStyle(particle, Time.unscaledTime);
+        var currentGradient = new KvGColor();
+        LerpGradient(particle.StartGradient, particle.TargetGradient, ColorProgress(particle, Time.unscaledTime), currentGradient);
         particle.StartOffset = immediate ? (pressed ? rainOffset.Pressed : rainOffset.Released) : current.offset;
         particle.StartScale = immediate
             ? new Vector3(pressed ? rainScale.Pressed.x : rainScale.Released.x, pressed ? rainScale.Pressed.y : rainScale.Released.y, 1f)
@@ -535,58 +548,70 @@ public sealed class KvRainController : MonoBehaviour {
             particle.StartGradient = particle.TargetGradient;
         } else {
             particle.StartColor = current.color;
-            particle.StartGradient = current.gradient;
+            particle.StartGradient = currentGradient;
         }
         particle.StyleStart = Time.unscaledTime;
+        particle.GradientSettled = false;
         particle.OffsetDuration = pressed ? rainOffset.PressedEase.Duration : rainOffset.ReleasedEase.Duration;
-        particle.OffsetEase = pressed ? rainOffset.PressedEase.Type : rainOffset.ReleasedEase.Type;
+        particle.OffsetEase = KeyViewerInput.ParseEase(pressed ? rainOffset.PressedEase.Type : rainOffset.ReleasedEase.Type);
         particle.ScaleDuration = pressed ? rainScale.PressedEase.Duration : rainScale.ReleasedEase.Duration;
-        particle.ScaleEase = pressed ? rainScale.PressedEase.Type : rainScale.ReleasedEase.Type;
+        particle.ScaleEase = KeyViewerInput.ParseEase(pressed ? rainScale.PressedEase.Type : rainScale.ReleasedEase.Type);
         particle.RotationDuration = pressed ? rainRotation.PressedEase.Duration : rainRotation.ReleasedEase.Duration;
-        particle.RotationEase = pressed ? rainRotation.PressedEase.Type : rainRotation.ReleasedEase.Type;
+        particle.RotationEase = KeyViewerInput.ParseEase(pressed ? rainRotation.PressedEase.Type : rainRotation.ReleasedEase.Type);
         particle.ColorDuration = pressed ? rainColor.PressedEase.Duration : rainColor.ReleasedEase.Duration;
-        particle.ColorEase = pressed ? rainColor.PressedEase.Type : rainColor.ReleasedEase.Type;
+        particle.ColorEase = KeyViewerInput.ParseEase(pressed ? rainColor.PressedEase.Type : rainColor.ReleasedEase.Type);
     }
 
-    private (Vector2 offset, Vector3 scale, Vector3 rotation, Color color, KvGColor gradient) CurrentStyle(Particle particle, float now) {
+    private (Vector2 offset, Vector3 scale, Vector3 rotation, Color color) CurrentStyle(Particle particle, float now) {
         return (
             Vector2.Lerp(particle.StartOffset, particle.TargetOffset, Progress(now, particle.OffsetDuration, particle.OffsetEase, particle.StyleStart)),
             Vector3.Lerp(particle.StartScale, particle.TargetScale, Progress(now, particle.ScaleDuration, particle.ScaleEase, particle.StyleStart)),
             Vector3.Lerp(particle.StartRotation, particle.TargetRotation, Progress(now, particle.RotationDuration, particle.RotationEase, particle.StyleStart)),
-            Color.Lerp(particle.StartColor, particle.TargetColor, Progress(now, particle.ColorDuration, particle.ColorEase, particle.StyleStart)),
-            LerpGradient(particle.StartGradient, particle.TargetGradient, Progress(now, particle.ColorDuration, particle.ColorEase, particle.StyleStart))
+            Color.Lerp(particle.StartColor, particle.TargetColor, ColorProgress(particle, now))
         );
     }
 
+    private static float ColorProgress(Particle particle, float now) =>
+        Progress(now, particle.ColorDuration, particle.ColorEase, particle.StyleStart);
+
     private void UpdateStyle(Particle particle) {
-        var style = CurrentStyle(particle, Time.unscaledTime);
+        float now = Time.unscaledTime;
+        var style = CurrentStyle(particle, now);
         // KeyViewer never adds the rain ObjectConfig offset to the particle
         // position (it only drives the mask), so Position goes through raw.
         particle.Rect.anchoredPosition = particle.Position;
         particle.Rect.localScale = style.scale;
         particle.Rect.localRotation = Quaternion.Euler(style.rotation);
-        particle.Image.color = style.gradient.GradientEnabled ? Color.white : style.color;
-        particle.Gradient.Set(style.gradient);
-        particle.Image.SetVerticesDirty();
+        // Unity rebuilds the mesh itself when the size, sprite or color changes, so
+        // only a changing gradient has to ask for it.
+        if (!particle.GradientSettled) {
+            LerpGradient(particle.StartGradient, particle.TargetGradient, ColorProgress(particle, now), particle.CurrentGradient);
+            particle.GradientSettled = now - particle.StyleStart >= particle.ColorDuration;
+            particle.Gradient.Set(particle.CurrentGradient);
+            particle.Image.SetVerticesDirty();
+        }
+        particle.Image.color = particle.CurrentGradient.GradientEnabled ? Color.white : style.color;
     }
 
-    private static float Progress(float now, float duration, string ease, float start) {
+    private static float Progress(float now, float duration, O5Ease ease, float start) {
         if (duration <= 0f) return 1f;
-        return KeyViewerInput.EaseProgress(ease, Mathf.Clamp01((now - start) / duration));
+        return KeyViewerInput.EvaluateEase(ease, Mathf.Clamp01((now - start) / duration));
     }
 
-    private static KvGColor LerpGradient(KvGColor a, KvGColor b, float t) => new KvGColor {
-        TopLeft = Lerp(a.TopLeft, b.TopLeft, t),
-        TopRight = Lerp(a.TopRight, b.TopRight, t),
-        BottomLeft = Lerp(a.BottomLeft, b.BottomLeft, t),
-        BottomRight = Lerp(a.BottomRight, b.BottomRight, t),
-        GradientEnabled = a.GradientEnabled || b.GradientEnabled
-    };
+    private static void LerpGradient(KvGColor a, KvGColor b, float t, KvGColor result) {
+        Lerp(a.TopLeft, b.TopLeft, t, result.TopLeft);
+        Lerp(a.TopRight, b.TopRight, t, result.TopRight);
+        Lerp(a.BottomLeft, b.BottomLeft, t, result.BottomLeft);
+        Lerp(a.BottomRight, b.BottomRight, t, result.BottomRight);
+        result.GradientEnabled = a.GradientEnabled || b.GradientEnabled;
+    }
 
-    private static KvColor Lerp(KvColor a, KvColor b, float t) => new KvColor {
-        R = Mathf.Lerp(a.R, b.R, t), G = Mathf.Lerp(a.G, b.G, t),
-        B = Mathf.Lerp(a.B, b.B, t), A = Mathf.Lerp(a.A, b.A, t)
-    };
+    private static void Lerp(KvColor a, KvColor b, float t, KvColor result) {
+        result.R = Mathf.Lerp(a.R, b.R, t);
+        result.G = Mathf.Lerp(a.G, b.G, t);
+        result.B = Mathf.Lerp(a.B, b.B, t);
+        result.A = Mathf.Lerp(a.A, b.A, t);
+    }
 
     private static (float released, float pressed) ReadPair(JToken node, float fallback) {
         float released = KvRainStore.ReadFloat(node?["Released"], fallback);

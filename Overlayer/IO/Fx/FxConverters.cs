@@ -187,17 +187,23 @@ public static class FxConverters {
 
     // `[e0, e1, ...]` whose elements are all numeric JS compiles to native
     // programs once per text instance; V8 would return the same numbers.
-    private sealed class NativeArray(Overlayer.Native.NativeExpression[] parts) {
+    private sealed class NativeArray(Overlayer.Native.NativeExpression[] parts, string js = null) {
         public readonly Overlayer.Native.NativeExpression[] Parts = parts;
+        /// <summary>What V8 runs when there are no native parts, or they fail.</summary>
+        public readonly string Js = js;
     }
 
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<string, NativeArray> NativeArrays = new();
-    private static readonly NativeArray NotNative = new(null);
+    [ThreadStatic] private static float[] nativeValues;
 
     private static NativeArray CompileNativeArray(string raw) {
         var text = raw.Trim();
+        return new NativeArray(CompileParts(text), text.Length == 0 ? null : FxValue.SanitizeJsExpression(FxValue.WrapJsBlock(text)));
+    }
+
+    private static Overlayer.Native.NativeExpression[] CompileParts(string text) {
         if (text.Length < 3 || text[0] != '[' || text[text.Length - 1] != ']') {
-            return NotNative;
+            return null;
         }
 
         var pieces = new List<string>();
@@ -220,29 +226,31 @@ public static class FxConverters {
             pieces.RemoveAt(pieces.Count - 1);
         }
         if (depth != 0 || pieces.Count > 64) {
-            return NotNative;
+            return null;
         }
 
         var parts = new Overlayer.Native.NativeExpression[pieces.Count];
         for (int i = 0; i < parts.Length; i++) {
             nint handle = Overlayer.Native.OvJsExpr.Compile(pieces[i].Trim());
             if (handle == 0) {
-                return NotNative;
+                return null;
             }
             parts[i] = new Overlayer.Native.NativeExpression(handle, js: true);
         }
-        return new NativeArray(parts);
+        return parts;
     }
 
-    private static bool TryJsArray(string raw, out float[] values) {
-        values = null;
+    // The values are overwritten by the next call on this thread.
+    private static bool TryJsArray(string raw, out ReadOnlySpan<float> values) {
+        values = default;
         if (string.IsNullOrEmpty(raw)) {
             return false;
         }
 
-        var native = NativeArrays.GetValue(raw, CompileNativeArray).Parts;
+        var compiled = NativeArrays.GetValue(raw, CompileNativeArray);
+        var native = compiled.Parts;
         if (native != null) {
-            var arr = new float[native.Length];
+            var arr = nativeValues ??= new float[64];
             for (int i = 0; i < native.Length; i++) {
                 if (!native[i].Evaluate(out double value)) {
                     native = null;
@@ -251,19 +259,18 @@ public static class FxConverters {
                 arr[i] = (float)value;
             }
             if (native != null) {
-                values = arr;
+                values = arr.AsSpan(0, compiled.Parts.Length);
                 return true;
             }
         }
 
-        var text = raw.Trim();
-        if (text.Length == 0) {
+        if (compiled.Js == null) {
             return false;
         }
 
         object result = null;
         try {
-            if (!FxValue.TryEvaluateJs(FxValue.WrapJsBlock(text), out result) || result == null) {
+            if (!FxValue.TryEvaluateSanitizedJs(compiled.Js, out result) || result == null) {
                 return false;
             }
 

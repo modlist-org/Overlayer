@@ -543,6 +543,8 @@ public sealed class OvObject : ISettingsFile {
         }
 
         public void SetText(string text) {
+            // Settings were just applied, which writes Tmp.text.
+            lastText = null;
             Engine.Text = text ?? string.Empty;
         }
 
@@ -559,6 +561,10 @@ public sealed class OvObject : ISettingsFile {
         private static string[] frameResults = new string[16];
         private int lastRenderedFrame = -1;
         private string lastText;
+#if ML && IL2CPP
+        private const int ReassertFrames = 60;
+        private int assignedFrame;
+#endif
 
         public void Update() {
             if (Tmp == null || Engine == null) {
@@ -600,10 +606,17 @@ public sealed class OvObject : ISettingsFile {
         }
 
         // Unchanged text keeps its memoized instance, so skip TMP's O(n) setter
-        // compare. Settings may rewrite Tmp.text, hence the second check (on
-        // IL2CPP the getter allocates a new string, so always assign there).
+        // compare. Something else may rewrite Tmp.text, hence the second check. On
+        // IL2CPP the getter and setter both copy the string, so there the text is
+        // set again about once a second instead.
         private void Apply(string text) {
-#if !(ML && IL2CPP)
+#if ML && IL2CPP
+            int frame = Time.frameCount;
+            if (ReferenceEquals(text, lastText) && frame - assignedFrame is >= 0 and < ReassertFrames) {
+                return;
+            }
+            assignedFrame = frame;
+#else
             if (ReferenceEquals(text, lastText) && ReferenceEquals(Tmp.text, text)) {
                 return;
             }

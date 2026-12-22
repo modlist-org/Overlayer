@@ -19,19 +19,12 @@ public struct GradientColor : ISettingsFile, ICopyable<GradientColor>, IEquatabl
         solidColor = solid;
 
         data = new VertexGradient(color, color, color, color);
-
-        RebuildCache();
     }
 
     public GradientColor(Color TopLeft, Color TopRight, Color BottomLeft, Color BottomRight) {
         solidColor = false;
 
         data = new VertexGradient(TopLeft, TopRight, BottomLeft, BottomRight);
-
-        TLHex = ColorUtils.ToHtmlStringRGBA(TopLeft);
-        TRHex = ColorUtils.ToHtmlStringRGBA(TopRight);
-        BLHex = ColorUtils.ToHtmlStringRGBA(BottomLeft);
-        BRHex = ColorUtils.ToHtmlStringRGBA(BottomRight);
     }
 
     public bool SolidColor {
@@ -43,8 +36,6 @@ public struct GradientColor : ISettingsFile, ICopyable<GradientColor>, IEquatabl
                 var c = data.topLeft;
                 data = new VertexGradient(c, c, c, c);
             }
-
-            RebuildCache();
         }
     }
 
@@ -54,8 +45,6 @@ public struct GradientColor : ISettingsFile, ICopyable<GradientColor>, IEquatabl
             data = solidColor
                 ? new VertexGradient(value, value, value, value)
                 : new VertexGradient(value, data.topRight, data.bottomLeft, data.bottomRight);
-
-            RebuildCache();
         }
     }
 
@@ -65,8 +54,6 @@ public struct GradientColor : ISettingsFile, ICopyable<GradientColor>, IEquatabl
             data = !solidColor
                 ? new VertexGradient(data.topLeft, value, data.bottomLeft, data.bottomRight)
                 : new VertexGradient(value, value, value, value);
-
-            RebuildCache();
         }
     }
 
@@ -76,8 +63,6 @@ public struct GradientColor : ISettingsFile, ICopyable<GradientColor>, IEquatabl
             data = !solidColor
                 ? new VertexGradient(data.topLeft, data.topRight, value, data.bottomRight)
                 : new VertexGradient(value, value, value, value);
-
-            RebuildCache();
         }
     }
 
@@ -87,25 +72,16 @@ public struct GradientColor : ISettingsFile, ICopyable<GradientColor>, IEquatabl
             data = !solidColor
                 ? new VertexGradient(data.topLeft, data.topRight, data.bottomLeft, value)
                 : new VertexGradient(value, value, value, value);
-
-            RebuildCache();
         }
     }
 
-    public string TLHex { get; private set; }
+    public readonly string TLHex => ColorUtils.ToHtmlStringRGBA(data.topLeft);
 
-    public string TRHex { get; private set; }
+    public readonly string TRHex => ColorUtils.ToHtmlStringRGBA(data.topRight);
 
-    public string BLHex { get; private set; }
+    public readonly string BLHex => ColorUtils.ToHtmlStringRGBA(data.bottomLeft);
 
-    public string BRHex { get; private set; }
-
-    private void RebuildCache() {
-        TLHex = ColorUtils.ToHtmlStringRGBA(data.topLeft);
-        TRHex = ColorUtils.ToHtmlStringRGBA(data.topRight);
-        BLHex = ColorUtils.ToHtmlStringRGBA(data.bottomLeft);
-        BRHex = ColorUtils.ToHtmlStringRGBA(data.bottomRight);
-    }
+    public readonly string BRHex => ColorUtils.ToHtmlStringRGBA(data.bottomRight);
 
     public readonly JToken Serialize() {
         if (solidColor) {
@@ -134,14 +110,12 @@ public struct GradientColor : ISettingsFile, ICopyable<GradientColor>, IEquatabl
                     ReadColor(arr[3])
                 );
                 solidColor = false;
-                RebuildCache();
                 return;
             }
 
             var color = ReadColor(arr);
             data = new VertexGradient(color, color, color, color);
             solidColor = true;
-            RebuildCache();
             return;
         }
 
@@ -150,8 +124,6 @@ public struct GradientColor : ISettingsFile, ICopyable<GradientColor>, IEquatabl
 
         data = new VertexGradient(col, col, col, col);
         solidColor = true;
-
-        RebuildCache();
     }
 
     private static Color ReadColor(JToken token) {
@@ -170,11 +142,7 @@ public struct GradientColor : ISettingsFile, ICopyable<GradientColor>, IEquatabl
     public GradientColor Copy() {
         return new GradientColor {
             solidColor = solidColor,
-            data = data,
-            TLHex = TLHex,
-            TRHex = TRHex,
-            BLHex = BLHex,
-            BRHex = BRHex
+            data = data
         };
     }
 

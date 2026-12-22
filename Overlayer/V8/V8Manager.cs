@@ -403,8 +403,7 @@ public class V8Manager : IRuntimeService {
                     return false;
                 }
 
-                var engine = _engine;
-                return RunGuarded(code, engine, () => engine.Evaluate(compiled.Script), out result);
+                return RunGuarded(code, _engine, compiled.Script, out result);
             } catch {
                 result = null;
                 return false;
@@ -413,13 +412,17 @@ public class V8Manager : IRuntimeService {
     }
 
     private bool IsBackedOff(string code) {
-        if (_fxTimeoutBackoff.TryGetValue(code, out var bannedUntil)
-            && DateTime.UtcNow.Ticks < bannedUntil) {
-            return true;
-        }
+        // Usually nothing failed, and hashing long Fx code is not free.
+        if (_fxTimeoutBackoff.Count > 0) {
+            if (_fxTimeoutBackoff.TryGetValue(code, out var bannedUntil)
+                && DateTime.UtcNow.Ticks < bannedUntil) {
+                return true;
+            }
 
-        _fxTimeoutBackoff.Remove(code);
-        return _fxErrorStreaks.TryGetValue(code, out var streak)
+            _fxTimeoutBackoff.Remove(code);
+        }
+        return _fxErrorStreaks.Count > 0
+            && _fxErrorStreaks.TryGetValue(code, out var streak)
             && streak.Count >= FxErrorStreakLimit
             && DateTime.UtcNow.Ticks < streak.RetryAt;
     }
@@ -455,7 +458,7 @@ public class V8Manager : IRuntimeService {
         }
     }
 
-    private bool RunGuarded(string code, V8ScriptEngine engine, Func<object> run, out object result) {
+    private bool RunGuarded(string code, V8ScriptEngine engine, V8Script script, out object result) {
         result = null;
         EnsureWatchdogStarted();
 
@@ -466,7 +469,7 @@ public class V8Manager : IRuntimeService {
         Volatile.Write(ref _evalActiveStart, Stopwatch.GetTimestamp());
 
         try {
-            result = run();
+            result = engine.Evaluate(script);
         } catch (Exception ex) {
             result = null;
             if (_evalTimedOut) {
@@ -487,9 +490,9 @@ public class V8Manager : IRuntimeService {
             return false;
         }
 
-        _fxTimeoutBackoff.Remove(code);
-        _fxErrorStreaks.Remove(code);
-        _fxRuntimeErrors.Remove(code);
+        if (_fxTimeoutBackoff.Count > 0) _fxTimeoutBackoff.Remove(code);
+        if (_fxErrorStreaks.Count > 0) _fxErrorStreaks.Remove(code);
+        if (_fxRuntimeErrors.Count > 0) _fxRuntimeErrors.Remove(code);
         return result != null;
     }
 

@@ -38,6 +38,8 @@
     <Compile Include="..\Overlayer\Tag\Compile\SignatureResolver.cs" />
     <Compile Include="..\Overlayer\Tag\Core\Placeholder.cs" />
     <Compile Include="..\Overlayer\Tag\Core\TagCore.cs" />
+    <Compile Include="..\Overlayer\Tag\Core\O5ScriptTagSource.cs" />
+    <Compile Include="..\Overlayer\O5S\*.cs" Exclude="..\Overlayer\O5S\O5ScriptManager.cs" />
     <Compile Include="..\Overlayer\Tag\Core\TagArgParser.cs" />
     <Compile Include="..\Overlayer\Tag\Core\ExprCore.cs" />
     <Compile Include="..\Overlayer\Tag\Core\V8ExpressionDispatch.cs" />
@@ -77,6 +79,19 @@
     <Compile Include="..\Overlayer\Utility\Math\CustomEase.cs" />
     <Compile Include="..\Overlayer\IO\Fx\FxNumeric.cs" />
     <Compile Include="..\Overlayer\Overlay\GraphExpressionEngine.cs" />
+    <Compile Include="..\Overlayer\IO\Fx\FxValue.cs" />
+    <Compile Include="..\Overlayer\IO\Fx\FxConverters.cs" />
+    <Compile Include="..\Overlayer\IO\IOUtils.cs" />
+    <Compile Include="..\Overlayer\IO\Interface\*.cs" />
+    <Compile Include="..\Overlayer\IO\Struct\GradientColor.cs" />
+    <Compile Include="..\Overlayer\IO\Utility\ColorUtils.cs" />
+    <Compile Include="..\Overlayer\Tag\Core\TagAttribute.cs" />
+    <Compile Include="..\Overlayer\TagImpl\Effects.cs" />
+    <Compile Include="..\Overlayer\UI\Easing\EaseLibrary.cs" />
+    <Compile Include="..\Overlayer\KeyViewer\KeyViewerInput.cs" />
+    <Compile Include="..\Overlayer\KeyViewer\KvCountStore.cs" />
+    <Compile Include="..\Overlayer\KeyViewer\KvCountTags.cs" />
+    <Compile Include="..\Overlayer\V8\TagAccessHelper.cs" />
     <Compile Include="..\Overlayer\Native\O5Native.cs" />
     <Compile Include="..\Overlayer\Native\O5Expr.cs" />
     <Compile Include="..\Overlayer\Native\NativeExpression.cs" />
@@ -98,6 +113,10 @@
   <ItemGroup>
     <Compile Include="..\..\O5Kit\src\O5Kit\ThirdParty\GTweens\Source\**\*.cs" />
     <Compile Include="..\..\O5Kit\src\O5Kit\Core\MathCompat.cs" />
+    <Compile Include="..\..\O5Kit\src\O5Kit\Core\O5Ease.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\O5Script\src\O5Script\O5Script.csproj" />
   </ItemGroup>
 
 </Project>

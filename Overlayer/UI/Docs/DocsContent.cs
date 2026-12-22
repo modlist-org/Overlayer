@@ -116,6 +116,7 @@ internal static partial class DocsContent {
         BuildComponentsAndFx(),
         BuildEasingAndCurves(),
         BuildJavaScriptApi(),
+        BuildO5Script(),
         BuildPackagesAndModules(),
     ];
 }

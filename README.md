@@ -75,6 +75,8 @@ ps1 twins exist for windows. ts: `impl.d.ts` spawns next to `impl.js`, tsc your 
 ### Third-Party Code
 - **[O5Kit](https://github.com/modlist-org/O5Kit)**: UI + input toolkit (settings controls, tooltip, unified input). Referenced as a project dependency and shipped to `UserLibs`
   - License: [LGPL-3.0-or-later](https://github.com/modlist-org/O5Kit/blob/main/LICENCE.md)
+- **[O5Script](https://github.com/modlist-org/O5Script)**: Compiler and VM for `.o5s` tag scripts. Referenced as a project dependency and shipped to `UserLibs` with its native library
+  - License: [MIT](https://github.com/modlist-org/O5Script/blob/main/LICENCE.md)
 - **[UniverseLib](https://github.com/sinai-dev/UniverseLib/tree/f6a9ed9a4d58bfe13eaae570c53f59a00b575ca0)**: Parts of input handling logic (now in O5Kit, see [`src/O5Kit/Input`](https://github.com/modlist-org/O5Kit/tree/main/src/O5Kit/Input)) are referenced and derived from UniverseLib.
   - License: [LGPL-2.1](https://github.com/sinai-dev/UniverseLib/blob/f6a9ed9a4d58bfe13eaae570c53f59a00b575ca0/LICENSE)
 - All other external dependencies are managed and imported via **NuGet**.

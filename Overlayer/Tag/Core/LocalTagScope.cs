@@ -42,8 +42,12 @@ public sealed class LocalTagScope {
     internal void End(bool completed) {
         Current = null;
         if (completed && entries.Count > 0) {
-            foreach (var name in entries.Keys.Where(name => !seen.Contains(name)).ToList()) {
-                entries.Remove(name);
+            List<string> gone = null;
+            foreach (var entry in entries) {
+                if (!seen.Contains(entry.Key)) (gone ??= []).Add(entry.Key);
+            }
+            if (gone != null) {
+                foreach (string name in gone) entries.Remove(name);
                 dirty = true;
             }
         }

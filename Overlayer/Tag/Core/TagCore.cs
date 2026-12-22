@@ -24,6 +24,7 @@ public enum TagMemberType {
     Property,
     Field,
     JS,
+    O5Script,
 }
 
 public class TagCore {
@@ -33,6 +34,7 @@ public class TagCore {
     public MemberInfo Member { get; }
     public TagMemberType MemberType { get; }
     public ScriptObject JSFunction { get; }
+    public O5ScriptTagSource Script { get; }
     public ParameterInfo[] Parameters { get; }
     public int RequiredParameterCount { get; }
     public Type ReturnType { get; }
@@ -40,12 +42,15 @@ public class TagCore {
     private Func<object[], object> _compiledDelegate;
     // All-defaults arguments, normalized once (DefaultValue reads are reflection).
     private object[] _defaultArgs;
+    private object[] DefaultArgs => _defaultArgs ??= NormalizeArgs([], 0);
+    private readonly Type[] _parameterTypes = [];
     private readonly bool _variadic;
 
     public bool IsMethod => MemberType == TagMemberType.Method;
     public bool IsProperty => MemberType == TagMemberType.Property;
     public bool IsField => MemberType == TagMemberType.Field;
     public bool IsJS => MemberType == TagMemberType.JS;
+    public bool IsO5Script => MemberType == TagMemberType.O5Script;
     public bool IsHidden => (TagType & TagType.Hide) != 0;
 
     public TagCore(string name, MemberInfo member, TagType tagType, string description = null) {
@@ -81,6 +86,7 @@ public class TagCore {
                 break;
         }
 
+        _parameterTypes = [.. Parameters.Select(p => p.ParameterType)];
         _variadic = Parameters is [.., var last]
             && last.GetCustomAttribute<ParamArrayAttribute>() is not null;
 
@@ -102,9 +108,11 @@ public class TagCore {
         TagType = real.TagType;
         Member = real.Member;
         MemberType = real.MemberType;
+        Script = real.Script;
         Parameters = real.Parameters;
         RequiredParameterCount = real.RequiredParameterCount;
         ReturnType = real.ReturnType;
+        _parameterTypes = real._parameterTypes;
         _variadic = real._variadic;
         IsStandIn = true;
         Type result = ReturnType;
@@ -160,6 +168,15 @@ public class TagCore {
         RequiredParameterCount = Parameters.Count(p => !p.HasDefaultValue);
     }
 
+    public TagCore(string name, O5ScriptTagSource script, string description = null) {
+        Name = name;
+        Description = description;
+        MemberType = TagMemberType.O5Script;
+        Script = script;
+        ReturnType = script.ReturnType;
+        Parameters = [];
+    }
+
     internal static object CoerceArg(object value, Type target) {
         if (target == null) {
             throw new ArgumentNullException(nameof(target));
@@ -199,21 +216,23 @@ public class TagCore {
         return type.IsValueType ? Activator.CreateInstance(type) : null;
     }
 
-    private static object[] NormalizeArgs(ParameterInfo[] parameters, bool variadic, object[] args) {
-        args ??= [];
-        int fixedCount = variadic ? parameters.Length - 1 : parameters.Length;
+    private object[] NormalizeArgs(object[] args, int count) {
+        var parameters = Parameters;
+        int fixedCount = _variadic ? parameters.Length - 1 : parameters.Length;
         var normalized = new object[parameters.Length];
         for (int i = 0; i < parameters.Length; i++) {
-            if (variadic && i == parameters.Length - 1) {
+            if (_variadic && i == parameters.Length - 1) {
                 Type elementType = parameters[i].ParameterType.GetElementType() ?? typeof(object);
-                int extra = Math.Max(0, args.Length - fixedCount);
+                int extra = Math.Max(0, count - fixedCount);
                 var packed = Array.CreateInstance(elementType, extra);
                 for (int j = 0; j < extra; j++) {
                     packed.SetValue(CoerceArg(args[fixedCount + j], elementType), j);
                 }
                 normalized[i] = packed;
-            } else if (i < args.Length) {
-                normalized[i] = CoerceArg(args[i], parameters[i].ParameterType);
+            } else if (i < count) {
+                normalized[i] = CoerceArg(args[i], _parameterTypes[i]);
+            } else if (count > 0) {
+                normalized[i] = DefaultArgs[i];
             } else if (parameters[i].HasDefaultValue) {
                 try {
                     object fallback = parameters[i].DefaultValue;
@@ -234,7 +253,33 @@ public class TagCore {
 
     // Normalize once, then InvokeNormalized each frame (no coercion or reflection).
     internal object[] NormalizeForInvoke(object[] args) =>
-        IsJS || (args != null && args.Length == 0 && Parameters.Length == 0) ? args : NormalizeArgs(Parameters, _variadic, args);
+        IsJS || (args != null && args.Length == 0 && Parameters.Length == 0) ? args : NormalizeArgs(args, args?.Length ?? 0);
+
+    // Already what NormalizeArgs would return, so the array can be passed on as it is.
+    private bool IsNormalized(object[] args) {
+        if (args.Length != _parameterTypes.Length || _variadic) return false;
+        for (int i = 0; i < args.Length; i++) {
+            if (args[i] == null || !_parameterTypes[i].IsInstanceOfType(args[i])) return false;
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// Compiles a call with fixed arguments (from <see cref="NormalizeForInvoke"/>, or the defaults) that
+    /// returns its result unboxed. Null for tags without a member of their own (JS, script, stand-in).
+    /// The tag's exceptions are not wrapped.
+    /// </summary>
+    internal Func<T> CreateReader<T>(object[] normalized = null) {
+        if (IsStandIn || Member == null) return null;
+        normalized ??= DefaultArgs;
+        Expression call = Member switch {
+            MethodInfo method => Expression.Call(null, method, normalized.Select((arg, i) => Expression.Constant(arg, _parameterTypes[i]))),
+            PropertyInfo property => Expression.Property(null, property),
+            FieldInfo field => Expression.Field(null, field),
+            _ => throw new NotSupportedException($"Unsupported MemberType: {MemberType}"),
+        };
+        return Expression.Lambda<Func<T>>(Expression.Convert(call, typeof(T))).Compile();
+    }
 
     internal object InvokeNormalized(object[] normalized) {
         if (IsJS || _compiledDelegate == null) return Invoke(normalized);
@@ -245,17 +290,31 @@ public class TagCore {
         }
     }
 
-    public object Invoke(params object[] args) {
+    private static object[] First(object[] args, int count) {
+        var first = new object[count];
+        Array.Copy(args, first, count);
+        return first;
+    }
+
+    public object Invoke(params object[] args) => InvokeFirst(args, args?.Length ?? 0);
+
+    /// <summary>Passes only the first <paramref name="count"/> arguments; the other parameters take their defaults.</summary>
+    internal object InvokeFirst(object[] args, int count) {
         if (IsJS) {
             try {
-                return JSFunction.Invoke(false, args);
+                return JSFunction.Invoke(false, args != null && count < args.Length ? First(args, count) : args);
             } catch (ObjectDisposedException) {
                 return null;
             }
         }
 
-        if (MemberType == TagMemberType.Unknown || Member == null) {
-            return null;
+        if (!IsStandIn) {
+            if (IsO5Script) {
+                return Script.GetValue();
+            }
+            if (MemberType == TagMemberType.Unknown || Member == null) {
+                return null;
+            }
         }
 
         if (_compiledDelegate == null) {
@@ -289,11 +348,9 @@ public class TagCore {
             _compiledDelegate = Expression.Lambda<Func<object[], object>>(castResult, argsParam).Compile();
         }
 
-        object[] normalized = args != null && args.Length == 0 && Parameters.Length == 0
-            ? args
-            : args == null || args.Length == 0
-                ? _defaultArgs ??= NormalizeArgs(Parameters, _variadic, args)
-                : NormalizeArgs(Parameters, _variadic, args);
+        object[] normalized = args == null || count == 0
+            ? DefaultArgs
+            : count == args.Length && IsNormalized(args) ? args : NormalizeArgs(args, count);
         try {
             return _compiledDelegate(normalized);
         } catch (Exception e) {

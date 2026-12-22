@@ -215,7 +215,7 @@ public static class ExprCore {
         };
     }
 
-    private static Func<double> CreateGetter(TagCore tag) {
+    internal static Func<double> CreateGetter(TagCore tag) {
         try {
             if (tag.IsStandIn) {
                 return () => Convert.ToDouble(tag.Invoke());
@@ -254,13 +254,17 @@ public static class ExprCore {
                 };
             }
 
+            if (tag.MemberType == TagMemberType.O5Script) {
+                return () => tag.Script.TryGetNumber(out double value) ? value : 0.0;
+            }
+
             return () => 0.0;
         } catch {
             return () => 0.0;
         }
     }
 
-    private static bool IsNumeric(Type type) =>
+    internal static bool IsNumeric(Type type) =>
         type == typeof(double) || type == typeof(float) ||
         type == typeof(int) || type == typeof(long) ||
         type == typeof(uint) || type == typeof(ulong) ||
@@ -617,20 +621,20 @@ public static class ExprCore {
         return false;
     }
 
-    private static string FormatResult(double val, string format) {
+    private static string FormatResult(double val, string format, string previous = null) {
         if (double.IsNaN(val)) return "NaN";
         if (double.IsPositiveInfinity(val)) return "Infinity";
         if (double.IsNegativeInfinity(val)) return "-Infinity";
         if (string.IsNullOrEmpty(format)) {
             return val.ToString(CultureInfo.InvariantCulture);
         }
-        return O5Fmt.FormatString(val, format);
+        return O5Fmt.FormatString(val, format, previous);
     }
 
     internal static string FormatMemoizedResult(double value, string format, StringMemo<long> memo) {
         // Bit keys distinguish signed zero and do not repeatedly miss for NaN.
         long key = BitConverter.DoubleToInt64Bits(value);
-        return memo.Matches(key) ? memo.Text : memo.Store(key, FormatResult(value, format));
+        return memo.Matches(key) ? memo.Text : memo.Store(key, FormatResult(value, format, memo.Text));
     }
 
     private static void LogWarning(string msg) {

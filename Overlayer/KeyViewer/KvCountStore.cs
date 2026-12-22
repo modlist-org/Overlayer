@@ -22,15 +22,17 @@ public static class KvCountStore {
         new Dictionary<string, Dictionary<string, int>>(StringComparer.Ordinal);
     private static readonly Dictionary<string, HashSet<string>> codes =
         new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
-    private static readonly Dictionary<string, bool> prev =
-        new Dictionary<string, bool>(StringComparer.Ordinal);
+    // By prefix, then code.
+    private static readonly Dictionary<string, Dictionary<string, bool>> prev =
+        new Dictionary<string, Dictionary<string, bool>>(StringComparer.Ordinal);
+    private static int trackedPrev;
+    private static readonly List<string> pressedCodes = new();
     private static readonly HashSet<string> dirty =
         new HashSet<string>(StringComparer.Ordinal);
     private static double lastFlush;
     private const double FlushIntervalSeconds = 5.0;
     private const int MaxCodesPerProfile = 4096;
     private const int MaxTrackedPrev = 8192;
-    private const char Separator = '\u001f';
 
     public static string Folder => Path.Combine(MainCore.Paths.ModulePath, "KeyViewer", "Counts");
 
@@ -91,22 +93,15 @@ public static class KvCountStore {
             var profile = LoadLocked(prefix);
             // Union registered codes with anything already stored so older
             // sidecars (which predate registration) still feed correctly.
-            var feed = new HashSet<string>(StringComparer.Ordinal);
+            // Presses are added afterwards: AddLocked changes the profile.
+            pressedCodes.Clear();
             if (codes.TryGetValue(prefix, out var registered)) {
-                foreach (var c in registered) feed.Add(c);
+                foreach (var code in registered) FeedHeldLocked(prefix, code);
             }
-            foreach (var c in profile.Keys) feed.Add(c);
-            foreach (var code in feed) {
-                bool held = false;
-                try {
-                    held = KeyViewerInput.IsKeyHeld(code);
-                } catch {
-                    held = false;
-                }
-                if (FeedLocked(prefix, code, held)) {
-                    AddLocked(prefix, code, 1);
-                }
+            foreach (var pair in profile) {
+                if (registered == null || !registered.Contains(pair.Key)) FeedHeldLocked(prefix, pair.Key);
             }
+            foreach (var code in pressedCodes) AddLocked(prefix, code, 1);
             long total = 0;
             foreach (var value in profile.Values) {
                 total += Math.Max(0, value);
@@ -122,15 +117,15 @@ public static class KvCountStore {
             profile.Clear();
             // Re-arm previous states so currently-held keys do not instantly
             // recount on the next frame.
-            string marker = prefix + Separator;
-            foreach (var key in new List<string>(prev.Keys)) {
-                if (!key.StartsWith(marker, StringComparison.Ordinal)) continue;
-                bool held = false;
-                try {
-                    held = KeyViewerInput.IsKeyHeld(key.Substring(marker.Length));
-                } catch {
+            if (prev.TryGetValue(prefix, out var states)) {
+                foreach (var code in new List<string>(states.Keys)) {
+                    bool held = false;
+                    try {
+                        held = KeyViewerInput.IsKeyHeld(code);
+                    } catch {
+                    }
+                    states[code] = held;
                 }
-                prev[key] = held;
             }
             dirty.Add(prefix);
             FlushDirtyLocked();
@@ -156,11 +151,27 @@ public static class KvCountStore {
         return next;
     }
 
+    private static void FeedHeldLocked(string prefix, string code) {
+        bool held;
+        try {
+            held = KeyViewerInput.IsKeyHeld(code);
+        } catch {
+            held = false;
+        }
+        if (FeedLocked(prefix, code, held)) pressedCodes.Add(code);
+    }
+
     private static bool FeedLocked(string prefix, string code, bool held) {
-        if (prev.Count >= MaxTrackedPrev) prev.Clear();
-        string key = prefix + Separator + code;
-        bool was = prev.TryGetValue(key, out bool p) && p;
-        prev[key] = held;
+        if (trackedPrev >= MaxTrackedPrev) {
+            prev.Clear();
+            trackedPrev = 0;
+        }
+        if (!prev.TryGetValue(prefix, out var states)) {
+            prev[prefix] = states = new Dictionary<string, bool>(StringComparer.Ordinal);
+        }
+        bool known = states.TryGetValue(code, out bool was);
+        if (!known) trackedPrev++;
+        if (!known || was != held) states[code] = held;
         return held && !was;
     }
 

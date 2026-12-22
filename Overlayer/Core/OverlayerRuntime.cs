@@ -40,6 +40,8 @@ public sealed class OverlayerRuntime {
 
     public V8Manager V8Manager { get; private set; }
 
+    public O5S.O5ScriptManager O5ScriptManager { get; }
+
     public ModuleService ModuleService { get; private set; }
 
     public CameraManager CameraManager { get; }
@@ -77,6 +79,7 @@ public sealed class OverlayerRuntime {
         Sprite = new SpriteManager(Resource);
         Icons = new IconManager(Assembly);
         V8Manager = new V8Manager();
+        O5ScriptManager = new O5S.O5ScriptManager();
         CameraManager = new CameraManager();
         services = new RuntimeServices();
         ticks = new RuntimeTicks();
@@ -103,8 +106,10 @@ public sealed class OverlayerRuntime {
         services.Add(Localization);
         services.Add(uiService);
         services.Add(V8Manager);
+        services.Add(O5ScriptManager);
 
         ticks.Add(uiService);
+        ticks.Add(O5ScriptManager);
         ticks.Add(new TagImpl.KpsTracker());
         ticks.Add(new TagImpl.FpsTracker());
 
@@ -129,7 +134,8 @@ public sealed class OverlayerRuntime {
 
         SetModEnabledLate(Config.Data.Active, false);
 
-        _ = V8Manager.LoadScriptsAsync();
+        // .o5s scripts may read C# and JS tags: load them once those exist.
+        _ = O5ScriptManager.LoadAsync(Task.WhenAll(tagRegistration, V8Manager.LoadScriptsAsync()));
     }
 
     // Fresh install only: start in the host app's language when Overlayer has a translation for it.
@@ -249,6 +255,7 @@ public sealed class OverlayerRuntime {
     }
 
     private bool isLateEnabled;
+    private Task tagRegistration = Task.CompletedTask;
     public void SetModEnabledLate(bool enabled, bool isDispose) {
         if (isLateEnabled == enabled) {
             return;
@@ -257,16 +264,17 @@ public sealed class OverlayerRuntime {
         isLateEnabled = enabled;
 
         if (enabled) {
-            _ = TagManager.RegisterAsync(Assembly);
+            List<Task> registrations = [TagManager.RegisterAsync(Assembly)];
 
             if (ModuleService != null) {
                 foreach (var module in ModuleService.LoadedModules) {
                     if (module != null) {
                         var moduleAsm = module.GetType().Assembly;
-                        _ = TagManager.RegisterAsync(moduleAsm);
+                        registrations.Add(TagManager.RegisterAsync(moduleAsm));
                     }
                 }
             }
+            tagRegistration = Task.WhenAll(registrations);
         } else {
             TagManager.Dispose();
         }

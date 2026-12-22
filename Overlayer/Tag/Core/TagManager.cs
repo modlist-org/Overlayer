@@ -18,6 +18,9 @@ public static class TagManager {
 
     public static int Count => _tags.Count;
 
+    /// <summary>The set of global tags changed. Raised on whichever thread changed it.</summary>
+    public static event Action Changed;
+
     public static async Task RegisterAsync(Assembly asm) {
         lock (_lock) {
             if (_registeredAssemblies.Contains(asm)) {
@@ -46,6 +49,7 @@ public static class TagManager {
             }
 
             TagCache.Instance.Clear();
+            Changed?.Invoke();
 
             MainCore.Log.Msg($"[{nameof(TagManager)}] Registration completed for '{asm.GetName().Name}'. Total tags: {_tags.Count}");
             MainCore.V8.GenerateImplJs();
@@ -83,6 +87,7 @@ public static class TagManager {
         }
 
         TagCache.Instance.Clear();
+        Changed?.Invoke();
 
         MainCore.Log.Msg($"[{nameof(TagManager)}] {registeredCount} tags registered. Total tags: {_tags.Count}");
 
@@ -116,6 +121,7 @@ public static class TagManager {
         }
 
         TagCache.Instance.Clear();
+        Changed?.Invoke();
         if (recompile) {
             MainThread.Enqueue(TextEngineUpdater.RecompileAll);
         }
@@ -140,7 +146,32 @@ public static class TagManager {
             _tags = newMap;
         }
         TagCache.Instance.Clear();
+        Changed?.Invoke();
         MainCore.Log.Msg($"[{nameof(TagManager)}] Tag updated: {tag.Name}");
+    }
+
+    /// <summary>
+    /// Removes and adds tags in one step, so no text sees a half-replaced set. Only
+    /// removes a name still held by the given tag, and never replaces another tag.
+    /// </summary>
+    internal static void Swap(IReadOnlyCollection<TagCore> remove, IReadOnlyCollection<TagCore> add) {
+        lock (_lock) {
+            var newDict = new Dictionary<string, TagCore>(_tags);
+            foreach (var tag in remove) {
+                if (newDict.TryGetValue(tag.Name, out var current) && current == tag) {
+                    newDict.Remove(tag.Name);
+                }
+            }
+            foreach (var tag in add) {
+                if (!newDict.ContainsKey(tag.Name)) {
+                    newDict.Add(tag.Name, tag);
+                }
+            }
+            _tags = newDict;
+        }
+        TagCache.Instance.Clear();
+        Changed?.Invoke();
+        MainThread.Enqueue(TextEngineUpdater.RecompileAll);
     }
 
     public static void Dispose() {

@@ -79,7 +79,9 @@ public abstract class FxValue {
         return sb.ToString();
     }
 
-    internal static bool TryEvaluateJs(string code, out object result) {
+    internal static bool TryEvaluateJs(string code, out object result) => TryEvaluateSanitizedJs(SanitizeJsExpression(code), out result);
+
+    internal static bool TryEvaluateSanitizedJs(string code, out object result) {
         result = null;
         try {
             var v8 = MainCore.V8;
@@ -87,7 +89,7 @@ public abstract class FxValue {
                 return false;
             }
 
-            return v8.TryEvaluateFx(SanitizeJsExpression(code), out result) && result != null;
+            return v8.TryEvaluateFx(code, out result) && result != null;
         } catch {
             result = null;
             return false;
@@ -184,9 +186,21 @@ public sealed class FxValue<T> : FxValue, IFxValue, ISettingsFile, ICopyable<FxV
         }
     }
 
+    // The converter in Converters and the same one without boxing its result.
+    private static Tuple<Func<string, object>, Func<string, T>> registered;
+
     public static void RegisterConverter(Func<string, T> converter) {
-        Converters[typeof(T)] = s => converter(s)!;
+        Func<string, object> boxed = s => converter(s)!;
+        registered = Tuple.Create(boxed, converter);
+        Converters[typeof(T)] = boxed;
     }
+
+    // What Convert.ChangeType(JsBatch.Narrow(value)) returns, without the boxes. Null for types that still use it.
+    private static readonly Func<double, T> FromNumber = (Func<double, T>)(
+        typeof(T) == typeof(float) ? (Func<double, float>)(value => value == 0 ? 0f : (float)value)
+        : typeof(T) == typeof(double) ? (Func<double, double>)(value => value == 0 ? 0d : value)
+        : typeof(T) == typeof(int) ? (Func<double, int>)Convert.ToInt32
+        : (object)null);
 
     public static void RegisterRawReader(Func<JToken, T> reader) {
         RawReaders[typeof(T)] = t => reader(t)!;
@@ -245,7 +259,7 @@ public sealed class FxValue<T> : FxValue, IFxValue, ISettingsFile, ICopyable<FxV
             return cached.Item2;
         }
 
-        var wrapped = WrapJsBlock(rendered);
+        var wrapped = SanitizeJsExpression(WrapJsBlock(rendered));
         wrappedJs = Tuple.Create(rendered, wrapped);
         return wrapped;
     }
@@ -368,7 +382,7 @@ public sealed class FxValue<T> : FxValue, IFxValue, ISettingsFile, ICopyable<FxV
                 object jsResult = null;
                 scope.Begin();
                 try {
-                    ok = TryEvaluateJs(GetWrappedJs(rendered), out jsResult);
+                    ok = TryEvaluateSanitizedJs(GetWrappedJs(rendered), out jsResult);
                 } finally {
                     scope.End(ok);
                 }
@@ -386,10 +400,13 @@ public sealed class FxValue<T> : FxValue, IFxValue, ISettingsFile, ICopyable<FxV
             // Same value V8 would return for `{ expr }`, narrowed like ClearScript.
             if (prep?.Native != null && prep.Native.Evaluate(out double native)) {
                 try {
+                    if (FromNumber != null) {
+                        return FromNumber(native);
+                    }
                     return (T)Convert.ChangeType(Tag.Runtime.JsBatch.Narrow(native), targetType, CultureInfo.InvariantCulture);
                 } catch {
                 }
-            } else if (TryEvaluateJs(GetWrappedJs(rendered), out var jsResult)) {
+            } else if (TryEvaluateSanitizedJs(GetWrappedJs(rendered), out var jsResult)) {
                 try {
                     return (T)Convert.ChangeType(jsResult, targetType, CultureInfo.InvariantCulture);
                 } catch {
@@ -409,6 +426,11 @@ public sealed class FxValue<T> : FxValue, IFxValue, ISettingsFile, ICopyable<FxV
             throw new InvalidOperationException(
                 $"Type '{targetType.FullName}' requires a custom converter to be registered via FxValue<{targetType.Name}>.RegisterConverter().");
         try {
+            var own = registered;
+            if (own != null && ReferenceEquals(own.Item1, converter)) {
+                T converted = own.Item2(rendered);
+                return converted is null ? staticValue : converted;
+            }
             var result = converter(rendered);
             return result is T typedResult ? typedResult : staticValue;
         } catch {

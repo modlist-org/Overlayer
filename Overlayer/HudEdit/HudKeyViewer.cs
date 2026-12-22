@@ -277,10 +277,24 @@ internal static class HudKeyViewer {
         }
         totalFrame = frame;
         liveCodes.Clear();
-        foreach (var obj in OverlayCore.Canvases.Where(c => c != null).SelectMany(c => c.OvObjects).SelectMany(Walk)) {
-            if (obj.Config.Meta == null || !obj.Config.Meta.TryGetValue(SpecKey, out string json)) {
+        foreach (var canvas in OverlayCore.Canvases) {
+            if (canvas == null) {
                 continue;
             }
+            foreach (var obj in canvas.OvObjects) {
+                AddLiveCodes(obj);
+            }
+        }
+        int total = 0;
+        foreach (string code in liveCodes) {
+            total += KvCountTags.Count(CountPrefix, code);
+        }
+        return totalCache = total;
+    }
+
+    // Runs every frame, so without Walk's iterators.
+    private static void AddLiveCodes(OvObject obj) {
+        if (obj.Config.Meta != null && obj.Config.Meta.TryGetValue(SpecKey, out string json)) {
             if (!codeOfSpec.TryGetValue(json, out string code)) {
                 var spec = Spec.Read(json);
                 code = spec.IsInfo ? null : spec.Code;
@@ -293,11 +307,9 @@ internal static class HudKeyViewer {
                 liveCodes.Add(code);
             }
         }
-        int total = 0;
-        foreach (string code in liveCodes) {
-            total += KvCountTags.Count(CountPrefix, code);
+        foreach (var child in obj.Children) {
+            AddLiveCodes(child);
         }
-        return totalCache = total;
     }
 
     // ---- the tab ----
