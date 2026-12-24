@@ -9,6 +9,9 @@ public static class SafeAccess {
     private static readonly object syncLock = new();
     private static readonly HashSet<string> warned = [];
     private static readonly Dictionary<string, Type> typeCache = [];
+    // Misses remember the assembly count they scanned; the scan (GetTypes on every
+    // assembly, ~10 ms) only reruns once another assembly has loaded.
+    private static readonly Dictionary<string, int> missCache = [];
 
     public static SafeResolveMode? ModeOverride { get; set; }
 
@@ -26,6 +29,7 @@ public static class SafeAccess {
         List<SafeMemberBase> pending = [];
         lock (syncLock) {
             typeCache.Clear();
+            missCache.Clear();
             foreach (var asm in assemblies) {
                 if (asm == null) {
                     continue;
@@ -80,7 +84,11 @@ public static class SafeAccess {
             if (typeCache.TryGetValue(typeName, out var cached)) {
                 return cached;
             }
-            foreach (var asm in AppDomain.CurrentDomain.GetAssemblies()) {
+            var assemblies = AppDomain.CurrentDomain.GetAssemblies();
+            if (missCache.TryGetValue(typeName, out int scanned) && scanned == assemblies.Length) {
+                return null;
+            }
+            foreach (var asm in assemblies) {
                 Type found;
                 try {
                     found = asm.GetType(typeName, false, false);
@@ -96,7 +104,7 @@ public static class SafeAccess {
             if (typeName.IndexOf('.') < 0) {
                 Type unique = null;
                 bool ambiguous = false;
-                foreach (var asm in AppDomain.CurrentDomain.GetAssemblies()) {
+                foreach (var asm in assemblies) {
                     Type[] types;
                     try {
                         types = asm.GetTypes();
@@ -122,6 +130,7 @@ public static class SafeAccess {
                     return unique;
                 }
             }
+            missCache[typeName] = assemblies.Length;
             return null;
         }
     }

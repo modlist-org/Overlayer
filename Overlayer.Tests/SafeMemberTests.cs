@@ -58,6 +58,38 @@ public sealed class SafeMemberTests {
     }
 
     [Fact]
+    public void InstanceMember_WithoutInstance_ReturnsFallbackWithoutThrowing() {
+        var m = Eager<int>(nameof(DummyTarget.Level));
+        int thrown = 0;
+        void Count(object sender, System.Runtime.ExceptionServices.FirstChanceExceptionEventArgs e) {
+            if (e.Exception is NullReferenceException && e.Exception.StackTrace?.Contains("SafeMember") == true) thrown++;
+        }
+        AppDomain.CurrentDomain.FirstChanceException += Count;
+        try {
+            Assert.Equal(9, m.Get(null, 9));
+            Assert.False(m.TryGet(null, out _));
+            Assert.False(m.TrySet(null, 1));
+        } finally {
+            AppDomain.CurrentDomain.FirstChanceException -= Count;
+        }
+        Assert.Equal(0, thrown);
+    }
+
+    [Fact]
+    public void FindType_RetriesAMissAfterAnotherAssemblyLoads() {
+        const string name = "LoadedLater_xyz";
+        Assert.Null(SafeAccess.FindType(name));
+        Assert.Null(SafeAccess.FindType(name));
+
+        var module = System.Reflection.Emit.AssemblyBuilder
+            .DefineDynamicAssembly(new AssemblyName(name + "_asm"), System.Reflection.Emit.AssemblyBuilderAccess.Run)
+            .DefineDynamicModule("m");
+        var type = module.DefineType(name, TypeAttributes.Public).CreateType();
+
+        Assert.Equal(type, SafeAccess.FindType(name));
+    }
+
+    [Fact]
     public async Task Init_DoesNotDeadlockWithMembersResolvingOnFirstUse() {
         var work = Task.Run(() => {
             for (int round = 0; round < 50; round++) {

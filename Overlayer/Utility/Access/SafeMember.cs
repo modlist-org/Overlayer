@@ -69,22 +69,38 @@ public abstract class SafeMemberBase(SafeMemberConfig config) {
 }
 
 public sealed class SafeMember<T> : SafeMemberBase {
-    private Func<object, T> _getter;
+    // Volatile: Get reads it without going through the resolve lock.
+    private volatile Func<object, T> _getter;
     private Action<object, T> _setter;
     private Func<object, object[], T> _invoker;
     private ParameterInfo[] _invokeParams;
+    // Reading an instance member off null would throw and be swallowed (~4 us), so it is turned away up front.
+    private bool _isStatic;
 
     public SafeMember(SafeMemberConfig config) : base(config) {
         SafeAccess.Register(this);
     }
 
     public T Get(object instance, T fallback = default) {
-        return TryGet(instance, out var value) ? value : fallback;
+        var getter = _getter;
+        if (getter == null) {
+            if (!EnsureResolved() || (getter = _getter) == null) {
+                return fallback;
+            }
+        }
+        if (instance == null && !_isStatic) {
+            return fallback;
+        }
+        try {
+            return getter(instance);
+        } catch {
+            return fallback;
+        }
     }
 
     public bool TryGet(object instance, out T value) {
         value = default;
-        if (!EnsureResolved() || _getter == null) {
+        if (!EnsureResolved() || _getter == null || (instance == null && !_isStatic)) {
             return false;
         }
         try {
@@ -97,7 +113,7 @@ public sealed class SafeMember<T> : SafeMemberBase {
     }
 
     public bool TrySet(object instance, T value) {
-        if (!EnsureResolved() || _setter == null) {
+        if (!EnsureResolved() || _setter == null || (instance == null && !_isStatic)) {
             return false;
         }
         try {
@@ -110,7 +126,7 @@ public sealed class SafeMember<T> : SafeMemberBase {
 
     public bool TryInvoke(object instance, out T result, params object[] args) {
         result = default;
-        if (!EnsureResolved() || _invoker == null) {
+        if (!EnsureResolved() || _invoker == null || (instance == null && !_isStatic)) {
             return false;
         }
         try {
@@ -150,6 +166,7 @@ public sealed class SafeMember<T> : SafeMemberBase {
 
         var field = type.GetField(Config.MemberName, flags);
         if (field != null) {
+            _isStatic = field.IsStatic;
             _getter = BuildFieldGetter(field);
             if (!field.IsInitOnly) {
                 _setter = BuildFieldSetter(field);
@@ -160,6 +177,7 @@ public sealed class SafeMember<T> : SafeMemberBase {
 
         var property = type.GetProperty(Config.MemberName, flags);
         if (property != null) {
+            _isStatic = (property.GetGetMethod(true) ?? property.GetSetMethod(true)).IsStatic;
             if (property.CanRead) {
                 _getter = BuildPropertyGetter(property);
             }
@@ -172,6 +190,7 @@ public sealed class SafeMember<T> : SafeMemberBase {
 
         var method = FindMethod(type, flags);
         if (method != null) {
+            _isStatic = method.IsStatic;
             _invoker = BuildInvoker(method);
             _invokeParams = method.GetParameters();
             Resolved = true;
