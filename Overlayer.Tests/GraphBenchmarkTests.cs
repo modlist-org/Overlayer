@@ -238,7 +238,7 @@ public sealed class GraphBenchmarkTests {
         }
 
         string json = JsonSerializer.Serialize(results, new JsonSerializerOptions { WriteIndented = true });
-        File.WriteAllText("/tmp/bench_results.json", json);
+        File.WriteAllText(Path.Combine(Path.GetTempPath(), "bench_results.json"), json);
         output.WriteLine(json);
     }
 
