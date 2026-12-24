@@ -64,11 +64,12 @@ jobs:
           sum=$(command -v sha256sum || echo "shasum -a 256")
           echo "${{ matrix.sha256 }}  ${{ matrix.zig }}" | $sum -c -
           case "${{ matrix.zig }}" in
-            *.zip) unzip -q "${{ matrix.zig }}" ;;
+            *.zip) /c/Windows/System32/tar.exe -xf "${{ matrix.zig }}" ;;
             *) tar -xJf "${{ matrix.zig }}" ;;
           esac
           cd zig-*/
-          if command -v cygpath >/dev/null; then cygpath -w "$PWD"; else pwd; fi >> "$GITHUB_PATH"
+          # Git Bash prints a Windows path with -W.
+          (pwd -W 2>/dev/null || pwd) >> "$GITHUB_PATH"
 
       - name: Test and build the native library
         run: |
