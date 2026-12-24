@@ -31,6 +31,10 @@ jobs:
       run:
         shell: bash
     steps:
+      # The Windows runner would check the shell scripts out with CRLF, which bash rejects.
+      - name: Keep LF line endings
+        run: git config --global core.autocrlf false
+
       - uses: actions/checkout@v4
 
       - uses: actions/checkout@v4
@@ -57,7 +61,8 @@ jobs:
         run: |
           mkdir ../zig && cd ../zig
           curl -fsSL --retry 5 --retry-all-errors -O "https://ziglang.org/download/0.17.1/${{ matrix.zig }}"
-          echo "${{ matrix.sha256 }}  ${{ matrix.zig }}" | shasum -a 256 -c -
+          sum=$(command -v sha256sum || echo "shasum -a 256")
+          echo "${{ matrix.sha256 }}  ${{ matrix.zig }}" | $sum -c -
           case "${{ matrix.zig }}" in
             *.zip) unzip -q "${{ matrix.zig }}" ;;
             *) tar -xJf "${{ matrix.zig }}" ;;
