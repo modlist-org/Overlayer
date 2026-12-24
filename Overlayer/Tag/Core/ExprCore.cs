@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Linq.Expressions;
 using System.Reflection;
 using System.Text.RegularExpressions;
 using Overlayer.Native;
@@ -11,48 +10,9 @@ using Overlayer.TextEngine.Parse;
 namespace Overlayer.Tag.Core;
 
 /// <summary>
-/// Core execution and compilation engine for native math expressions and JavaScript fallback.
-/// Features compile-time constant folding, O5Expr stack machine with tag variables, and O5Fmt zero-allocation formatting.
+/// Compiles the expressions inside <c>{…}</c>: natively where <see cref="TagExpression"/> can, otherwise in V8.
 /// </summary>
 public static class ExprCore {
-    private static readonly object NativeCacheLock = new();
-    private static readonly Dictionary<string, NativeExpression> NativeHandleCache = new(StringComparer.Ordinal);
-    private static readonly Queue<string> NativeCacheOrder = new();
-
-    private static NativeExpression GetOrCompileNative(string transformed, string jsTransformed) {
-        lock (NativeCacheLock) {
-            if (NativeHandleCache.TryGetValue(transformed, out var expression)) return expression;
-            nint js = OvJsExpr.Compile(jsTransformed);
-            if (js != 0) {
-                expression = new NativeExpression(js, js: true);
-            } else {
-                long handle = O5Expr.Compile(transformed);
-                if (handle == 0) return null;
-                expression = new NativeExpression(handle);
-            }
-            // The shared O5 runtime has 1024 slots; leave room for numeric Fx,
-            // graphs and live delegates whose programs have left this cache.
-            if (NativeHandleCache.Count >= 128) {
-                NativeHandleCache.Remove(NativeCacheOrder.Dequeue());
-            }
-            NativeHandleCache.Add(transformed, expression);
-            NativeCacheOrder.Enqueue(transformed);
-            return expression;
-        }
-    }
-
-    private static readonly HashSet<string> ReservedMathNames = new(StringComparer.OrdinalIgnoreCase) {
-        "sin", "cos", "tan", "asin", "acos", "atan", "atan2",
-        "sinh", "cosh", "tanh", "asinh", "acosh", "atanh",
-        "sqrt", "cbrt", "exp", "exp2", "ln", "log", "log2", "log10",
-        "abs", "sign", "floor", "ceil", "round", "trunc",
-        "min", "max", "clamp", "pow", "mod", "fmod", "hypot",
-        "lerp", "step", "smoothstep", "deg2rad", "rad2deg",
-        "pi", "e", "t"
-    };
-
-    private static readonly Regex IdentRegex = new(@"\b(?<name>[A-Za-z_][A-Za-z0-9_]*)\b", RegexOptions.Compiled);
-
     public delegate bool TagLookupDelegate(string name, out TagCore tag);
     public static TagLookupDelegate TagLookupProvider { get; set; }
 
@@ -103,103 +63,35 @@ public static class ExprCore {
             return () => parsed.Raw ?? string.Empty;
         }
 
-        // 1. Tag Variable Substitution (Supports both {Func + 20} and {Func() + 20})
-        var tags = new List<TagCore>();
-        var nameToVar = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-
-        string transformed = IdentRegex.Replace(trimmed, match => {
-            string name = match.Groups["name"].Value;
-            int idx = match.Index;
-
-            if (ReservedMathNames.Contains(name) || (name.StartsWith("v") && name.Length > 1 && char.IsDigit(name[1]))) {
-                return match.Value;
-            }
-
-            if (idx > 0 && trimmed[idx - 1] == '.') {
-                return match.Value;
-            }
-
-            if (TagLookupProvider != null && TagLookupProvider(name, out var tag) && tag.RequiredParameterCount == 0 && IsNumeric(tag.ReturnType)) {
-                if (!nameToVar.TryGetValue(name, out var varName)) {
-                    varName = $"v{tags.Count}";
-                    nameToVar[name] = varName;
-                    tags.Add(tag);
-                }
-                return varName;
-            }
-
-            return match.Value;
-        });
-
-        // Strip empty parens for functions: v0() -> v0
-        transformed = Regex.Replace(transformed, @"\b(?<v>v\d+)\s*\(\s*\)", "${v}");
-
-        // 2. Native Path: OvJsExpr (exact JS number semantics), then legacy O5Expr
-        if (OvJsExpr.IsSupported || O5Expr.IsSupported) {
-            string jsTransformed = NormalizeBareMathForJs(transformed, rewriteConstants: true);
-            if (tags.Count == 0 && !HasDynamicVariable(transformed)) {
-                // Constant Folding
-                nint jsHandle = OvJsExpr.Compile(jsTransformed);
-                if (jsHandle != 0) {
-                    double folded = OvJsExpr.Eval(jsHandle, []);
-                    OvJsExpr.Free(jsHandle);
-                    string foldedJs = FormatResult(folded, format);
-                    return () => foldedJs;
-                }
-                long tempHandle = O5Expr.Compile(transformed);
-                if (tempHandle != 0) {
-                    if (O5Expr.TryEval(tempHandle, 0.0, out double constVal)) {
-                        O5Expr.Free(tempHandle);
-                        string foldedString = FormatResult(constVal, format);
-                        return () => foldedString;
-                    }
-                    O5Expr.Free(tempHandle);
-                }
-            }
-
-            var nativeExpression = GetOrCompileNative(transformed, jsTransformed);
-            if (nativeExpression != null) {
-                var resultMemo = new StringMemo<long>();
-                // Compile tag getters
-                var getters = new Func<double>[tags.Count];
-                for (int i = 0; i < tags.Count; i++) {
-                    getters[i] = CreateGetter(tags[i]);
-                }
-
-                return () => {
-                    if (getters.Length == 0) {
-                        if (nativeExpression.Evaluate(out double val)) {
-                            return FormatMemoizedResult(val, format, resultMemo);
-                        }
-                    } else {
-                        Span<double> varBuf = stackalloc double[getters.Length];
-                        for (int i = 0; i < getters.Length; i++) {
-                            varBuf[i] = getters[i]();
-                        }
-                        if (nativeExpression.Evaluate(varBuf, out double val)) {
-                            return FormatMemoizedResult(val, format, resultMemo);
-                        }
-                    }
-                    return parsed.Raw ?? string.Empty;
-                };
-            }
+        bool block = isLegacyJs || IsBlock(trimmed);
+        // A block may declare an `e` of its own.
+        string source = NormalizeBareMathForJs(trimmed, rewriteConstants: !block);
+        var native = TagExpression.Create(source, OvExpr.BareValues | (block ? OvExpr.Statements : 0), ReadTag);
+        var number = new NumberResult(format);
+        if (native is { IsConstant: true } && native.TryEvaluate(out var constant)) {
+            string text = Display(constant, number);
+            return () => text;
         }
 
-        // 3. Fallback: ClearScript V8 JavaScript Engine (via Reflection)
-        string jsFallbackSource = NormalizeBareMathForJs(trimmed, rewriteConstants: false);
-        string wrappedJsCode = isLegacyJs ? "{\n" + jsFallbackSource + "\n}" : WrapJsBlock(jsFallbackSource);
-        var jsResultMemo = new StringMemo<long>();
+        string script = native == null ? NormalizeBareMathForJs(trimmed, rewriteConstants: false) : CallBareTags(source, native.Sites, TagLookupProvider);
+        script = isLegacyJs ? "{\n" + script + "\n}" : WrapJsBlock(script);
+        string lastText = null;
         // Warn once per failure streak, not every frame (logging uses reflection and disk).
         bool warned = false;
 
         return () => {
             try {
-                if (TryEvalV8(wrappedJsCode, out var result, out string err)) {
+                if (native != null && native.TryEvaluate(out var value, lastText)) {
                     warned = false;
-                    if (result is double d) return FormatMemoizedResult(d, format, jsResultMemo);
-                    if (result is float f) return FormatMemoizedResult(f, format, jsResultMemo);
-                    if (result is int i) return FormatMemoizedResult(i, format, jsResultMemo);
-                    if (result is long l) return FormatMemoizedResult(l, format, jsResultMemo);
+                    return value.Kind == OvKind.Text ? lastText = value.Text : Display(value, number);
+                }
+
+                if (TryEvalV8(script, out var result, out string err)) {
+                    warned = false;
+                    if (result is double d) return number.Format(d);
+                    if (result is float f) return number.Format(f);
+                    if (result is int i) return number.Format(i);
+                    if (result is long l) return number.Format(l);
                     return result?.ToString() ?? string.Empty;
                 }
 
@@ -215,52 +107,44 @@ public static class ExprCore {
         };
     }
 
-    internal static Func<double> CreateGetter(TagCore tag) {
-        try {
-            if (tag.IsStandIn) {
-                return () => Convert.ToDouble(tag.Invoke());
-            }
-            if (tag.MemberType == TagMemberType.Method) {
-                var method = (MethodInfo)tag.Member;
-                var p = method.GetParameters();
-                Expression expr = p.Length == 0
-                    ? Expression.Call(null, method)
-                    : Expression.Call(null, method, p.Select(param => Expression.Constant(
-                        param.DefaultValue ?? (param.ParameterType.IsValueType ? Activator.CreateInstance(param.ParameterType) : null),
-                        param.ParameterType
-                    )));
-                var converted = Expression.Convert(expr, typeof(double));
-                return Expression.Lambda<Func<double>>(converted).Compile();
-            }
+    private static TagReader ReadTag(OvExpr.Site site) =>
+        TagLookupProvider != null && TagLookupProvider(site.Name, out var tag) ? TagReader.Create(tag, site) : null;
 
-            if (tag.MemberType == TagMemberType.Property) {
-                var converted = Expression.Convert(Expression.Property(null, (PropertyInfo)tag.Member), typeof(double));
-                return Expression.Lambda<Func<double>>(converted).Compile();
-            }
+    private static string Display(in ExpressionValue value, NumberResult number) => value.Kind switch {
+        // V8 has no -0 to give: an integral result arrives as an int.
+        OvKind.Number => number.Format(value.Number + 0.0),
+        OvKind.Boolean => value.Number != 0 ? bool.TrueString : bool.FalseString,
+        OvKind.Text => value.Text,
+        _ => string.Empty,
+    };
 
-            if (tag.MemberType == TagMemberType.Field) {
-                var converted = Expression.Convert(Expression.Field(null, (FieldInfo)tag.Member), typeof(double));
-                return Expression.Lambda<Func<double>>(converted).Compile();
+    // To V8 a tag's bare name is a function, which is true in every condition.
+    internal static string CallBareTags(string source, OvExpr.Site[] sites, TagLookupDelegate lookup) {
+        for (int i = sites.Length - 1; i >= 0; i--) {
+            var site = sites[i];
+            if (site.Bare && lookup != null && lookup(site.Name, out var tag) && tag.RequiredParameterCount == 0) {
+                source = source.Insert(site.Position + site.Name.Length, "()");
             }
+        }
+        return source;
+    }
 
-            if (tag.MemberType == TagMemberType.JS) {
-                return () => {
-                    try {
-                        var res = tag.JSFunction?.Invoke(false, []);
-                        return Convert.ToDouble(res);
-                    } catch {
-                        return 0.0;
-                    }
-                };
-            }
+    /// <summary>Formats a number, only when it differs from the last one.</summary>
+    internal sealed class NumberResult(string format) {
+        private readonly StringMemo<long> memo = new();
+        private readonly NumberText text = string.IsNullOrEmpty(format) ? null : new NumberText(format);
 
-            if (tag.MemberType == TagMemberType.O5Script) {
-                return () => tag.Script.TryGetNumber(out double value) ? value : 0.0;
-            }
+        internal string Format(double value) {
+            // Bit keys distinguish signed zero and do not repeatedly miss for NaN.
+            long key = BitConverter.DoubleToInt64Bits(value);
+            return memo.Matches(key) ? memo.Text : memo.Store(key, Convert(value));
+        }
 
-            return () => 0.0;
-        } catch {
-            return () => 0.0;
+        private string Convert(double value) {
+            if (double.IsNaN(value)) return "NaN";
+            if (double.IsPositiveInfinity(value)) return "Infinity";
+            if (double.IsNegativeInfinity(value)) return "-Infinity";
+            return text == null ? value.ToString(CultureInfo.InvariantCulture) : text.Format(value, memo.Text);
         }
     }
 
@@ -299,7 +183,7 @@ public static class ExprCore {
     /// <summary>
     /// Rewrites bare math helper calls (e.g. round, clamp, lerp, sin) and optionally
     /// bare constants (pi, e) into standard JS Math.* / arithmetic expressions so
-    /// both OvJsExpr and ClearScript V8 evaluate them natively.
+    /// V8 and the native engine both know them.
     /// </summary>
     internal static string NormalizeBareMathForJs(string expr, bool rewriteConstants) {
         if (string.IsNullOrEmpty(expr)) {
@@ -380,7 +264,7 @@ public static class ExprCore {
                         || expr[j] == '('
                         || (expr[j] == '=' && (j + 1 >= len || expr[j + 1] != '='))
                     );
-                    if (!blockedNext) {
+                    if (!blockedNext && !(TagLookupProvider != null && TagLookupProvider(name, out _))) {
                         sb.Append(lower == "pi" ? "Math.PI" : "Math.E");
                         continue;
                     }
@@ -594,10 +478,13 @@ public static class ExprCore {
         }
     }
 
+    private static bool IsBlock(string trimmed) =>
+        trimmed.EndsWith(";", StringComparison.Ordinal) || trimmed.Contains("\n") || trimmed.StartsWith("{", StringComparison.Ordinal);
+
     private static string WrapJsBlock(string code) {
         if (string.IsNullOrEmpty(code)) return "()";
         string trimmed = code.Trim();
-        if (trimmed.EndsWith(";") || trimmed.Contains("\n") || trimmed.StartsWith("{")) {
+        if (IsBlock(trimmed)) {
             // Statements yield their last expression (like legacy JSExpr);
             // code that uses `return` runs as a function body instead.
             return ReturnKeyword.IsMatch(trimmed)
@@ -605,36 +492,6 @@ public static class ExprCore {
                 : "{\n" + trimmed + "\n}";
         }
         return $"({trimmed})";
-    }
-
-    private static bool HasDynamicVariable(string code) {
-        for (int i = 0; i < code.Length; i++) {
-            char c = code[i];
-            if (c == 't' || c == 'T') {
-                bool leftOk = i == 0 || !char.IsLetterOrDigit(code[i - 1]) && code[i - 1] != '_';
-                bool rightOk = i == code.Length - 1 || !char.IsLetterOrDigit(code[i + 1]) && code[i + 1] != '_';
-                if (leftOk && rightOk) {
-                    return true;
-                }
-            }
-        }
-        return false;
-    }
-
-    private static string FormatResult(double val, string format, string previous = null) {
-        if (double.IsNaN(val)) return "NaN";
-        if (double.IsPositiveInfinity(val)) return "Infinity";
-        if (double.IsNegativeInfinity(val)) return "-Infinity";
-        if (string.IsNullOrEmpty(format)) {
-            return val.ToString(CultureInfo.InvariantCulture);
-        }
-        return O5Fmt.FormatString(val, format, previous);
-    }
-
-    internal static string FormatMemoizedResult(double value, string format, StringMemo<long> memo) {
-        // Bit keys distinguish signed zero and do not repeatedly miss for NaN.
-        long key = BitConverter.DoubleToInt64Bits(value);
-        return memo.Matches(key) ? memo.Text : memo.Store(key, FormatResult(value, format, memo.Text));
     }
 
     private static void LogWarning(string msg) {

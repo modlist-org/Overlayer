@@ -28,7 +28,7 @@ internal static partial class DocsContent {
         new DocSection(
             Tr("DOCS_COMP_S2_TITLE", "Overlayer Custom Components"),
             Tr("DOCS_COMP_S2_SUMMARY", "Four components built for rhythm-game HUDs: a real-time graph, two text animators, and a key-press trail effect"),
-            new DocParagraph(Tr("DOCS_COMP_S2_GRAPH_P", "Graph plots a JavaScript expression over a rolling time window. GraphExpressionEngine first attempts native Zig compilation with up to 32 bound tags and falls back to V8 if that fails. The variable t holds the seconds elapsed since startup. Samples that evaluate to NaN or Infinity are discarded rather than breaking the line")),
+            new DocParagraph(Tr("DOCS_COMP_S2_GRAPH_P", "Graph plots a JavaScript expression over a rolling time window. GraphExpressionEngine evaluates it natively where possible and otherwise in V8. The variable t holds the seconds elapsed since startup. Samples that evaluate to NaN or Infinity are discarded rather than breaking the line")),
             new DocTable(
                 Tr("DOCS_COMP_S2_GRAPH_HK", "Property"),
                 Tr("DOCS_COMP_S2_GRAPH_HV", "Default and notes"),
@@ -100,7 +100,7 @@ internal static partial class DocsContent {
             new DocTable(
                 Tr("DOCS_COMP_S4_RET_HK", "Return type"),
                 Tr("DOCS_COMP_S4_RET_HV", "How to write it"),
-                (Tr("DOCS_COMP_S4_NUM_K", "float, double, int, long, decimal"), Tr("DOCS_COMP_S4_NUM_V", "Numeric expression. Evaluated natively first, then by V8, then by the O5 expression fallback")),
+                (Tr("DOCS_COMP_S4_NUM_K", "float, double, int, long, decimal"), Tr("DOCS_COMP_S4_NUM_V", "Numeric expression. Evaluated natively where possible, otherwise by V8")),
                 (Tr("DOCS_COMP_S4_BOOL_K", "bool"), Tr("DOCS_COMP_S4_BOOL_V", "True-or-false expression, for example IsPlaying() or a comparison against Combo")),
                 (Tr("DOCS_COMP_S4_STR_K", "string"), Tr("DOCS_COMP_S4_STR_V", "JS block or tag template, for example a label showing Combo and Best")),
                 (Tr("DOCS_COMP_S4_ENUM_K", "enum"), Tr("DOCS_COMP_S4_ENUM_V", "Case-insensitive name or integer value, for example UpperCenter")),
@@ -118,7 +118,7 @@ internal static partial class DocsContent {
             new DocCallout(
                 DocCalloutKind.Info,
                 Tr("DOCS_COMP_S4_FB_T", "Evaluation chain: failures fall back to the static value"),
-                Tr("DOCS_COMP_S4_FB_X", "Numeric and boolean Fx are evaluated in order by native OvJsExpr, then V8, then the FxNumeric O5 expression fallback. String Fx tries V8 first and falls back to the plain tag template. If every step fails, the field keeps its static Value rather than resetting to zero, so a broken expression never blanks the HUD")),
+                Tr("DOCS_COMP_S4_FB_X", "Every Fx is evaluated by the native engine where possible and otherwise by V8, with the same result. A string Fx that neither can evaluate is treated as a plain tag template. If every step fails, the field keeps its static Value rather than resetting to zero, so a broken expression never blanks the HUD")),
             new DocCallout(
                 DocCalloutKind.Tip,
                 Tr("DOCS_COMP_S4_PERF_T", "Performance and safety rules"),

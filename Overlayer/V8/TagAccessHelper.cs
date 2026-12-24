@@ -1,34 +1,98 @@
-﻿using Overlayer.Core;
+﻿using Microsoft.ClearScript;
+using Microsoft.ClearScript.V8.FastProxy;
+using Overlayer.Core;
 using Overlayer.Tag.Core;
+using Overlayer.Tag.Runtime;
+using System.Collections.Concurrent;
 using System.Reflection;
 
 namespace Overlayer.V8;
 
 public class TagAccessHelper {
-    public object Get(string tagName, params object[] args) {
-        if (TagManager.TryGet(tagName, out var tag)) {
-            Patch.Lazy.LazyPatchController.Touch(tagName);
-            // The generated JS wrappers pass every parameter on (`Fps(windowMs)`), so `Fps()`
-            // arrives as an undefined argument; left off, it takes the parameter's default.
-            int count = args?.Length ?? 0;
-            while (count > 0 && args[count - 1] is Microsoft.ClearScript.Undefined) {
-                count--;
-            }
-            try {
-                var result = tag.InvokeFirst(args, count);
-                return result;
-            } catch (ObjectDisposedException) {
-                // Engine was disposed by a concurrent script reload; quiet fallback.
-                return null;
-            } catch (TargetInvocationException tie) {
-                if (tie.InnerException is ObjectDisposedException) {
-                    return null;
+    private const int RepeatMilliseconds = 5000;
+
+    /// <summary>Defines <c>Tag</c>. A tag's function is made at its first call.</summary>
+    public const string ProxyScript = """
+        globalThis.Tag = (() => {
+            const functions = Object.create(null);
+            return new Proxy({}, {
+                get: function(target, prop) {
+                    return functions[prop] ??= (() => {
+                        let call;
+                        return function(...args) { return (call ??= TagAccessHelper.Function(String(prop)))(...args); };
+                    })();
                 }
-                MainCore.Log.Wrn($"[{nameof(TagAccessHelper)}] Target error in {tagName}: {tie.InnerException?.Message}");
-            } catch (Exception ex) {
-                MainCore.Log.Wrn($"[{nameof(TagAccessHelper)}] Error invoking {tagName}: {ex.GetType().Name} - {ex.Message}");
-            }
+            });
+        })();
+        """;
+
+    private static readonly ConcurrentDictionary<string, (string Message, int Time)> reported = new();
+
+    public object Get(string tagName, params object[] args) => Invoke(tagName, args, args?.Length ?? 0);
+
+    /// <summary>The same as <see cref="Get"/> for one tag, without the reflection of a host object's method.</summary>
+    public V8FastHostFunction Function(string tagName) => new(tagName, (bool _, in V8FastArgs args, in V8FastResult result) => {
+        int count = args.Count;
+        var values = count == 0 ? [] : new object[count];
+        for (int i = 0; i < count; i++) {
+            values[i] = Read(args, i);
         }
-        return null;
+        Write(result, Invoke(tagName, values, count));
+    });
+
+    private static object Invoke(string tagName, object[] args, int count) {
+        if (!TagManager.TryGet(tagName, out var tag)) {
+            return null;
+        }
+        Patch.Lazy.LazyPatchController.Touch(tagName);
+        // The generated JS wrappers pass every parameter on (`Fps(windowMs)`), so `Fps()`
+        // arrives as an undefined argument; left off, it takes the parameter's default.
+        while (count > 0 && args[count - 1] is Undefined) {
+            count--;
+        }
+        try {
+            return tag.InvokeFirst(args, count);
+        } catch (Exception e) {
+            Report(tagName, e);
+            return null;
+        }
+    }
+
+    // What ClearScript passes to a host method.
+    private static object Read(in V8FastArgs args, int index) {
+        if (args.IsUndefined(index)) return Undefined.Value;
+        if (args.IsNull(index)) return null;
+        if (!args.TryGet(index, out object value)) return null;
+        return value is double number ? JsBatch.Narrow(number) : value;
+    }
+
+    private static void Write(in V8FastResult result, object value) {
+        switch (value) {
+            case null: result.SetNull(); break;
+            case double number: result.Set(number); break;
+            case int number: result.Set(number); break;
+            case float number: result.Set(number); break;
+            case bool flag: result.Set(flag); break;
+            case string text: result.Set(text); break;
+            default: result.Set(value); break;
+        }
+    }
+
+    /// <summary>
+    /// Logs what a tag threw. The expression goes on with null, as after <see cref="Get"/>. A tag that fails every
+    /// frame is not logged every frame.
+    /// </summary>
+    internal static void Report(string tagName, Exception error) {
+        var cause = error is TargetInvocationException { InnerException: { } inner } ? inner : error;
+        // A concurrent script reload disposed the engine.
+        if (cause is ObjectDisposedException) {
+            return;
+        }
+        int now = Environment.TickCount;
+        if (reported.TryGetValue(tagName, out var last) && last.Message == cause.Message && unchecked(now - last.Time) is >= 0 and < RepeatMilliseconds) {
+            return;
+        }
+        reported[tagName] = (cause.Message, now);
+        MainCore.Log.Wrn($"[{nameof(TagAccessHelper)}] Error in {tagName}: {cause.GetType().Name} - {cause.Message}");
     }
 }

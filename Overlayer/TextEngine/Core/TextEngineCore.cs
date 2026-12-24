@@ -23,11 +23,13 @@ public sealed class TextEngineCore : IDisposable {
         get => text;
         set {
             value ??= string.Empty;
+            CompiledTextSnapshot previous;
             lock (_lock) {
                 if (text == value || disposed) return;
                 text = value;
-                StartCompileLocked();
+                previous = StartCompileLocked();
             }
+            previous?.Release();
         }
     }
 
@@ -35,19 +37,24 @@ public sealed class TextEngineCore : IDisposable {
     public LocalTagSet LocalTags {
         get => localTags;
         set {
+            CompiledTextSnapshot previous;
             lock (_lock) {
                 if (localTags == value || disposed) return;
                 localTags = value;
-                StartCompileLocked();
+                previous = StartCompileLocked();
             }
+            previous?.Release();
         }
     }
     private volatile LocalTagSet localTags;
 
     public void ForceRecompile() {
+        CompiledTextSnapshot previous;
         lock (_lock) {
-            if (!disposed) StartCompileLocked();
+            if (disposed) return;
+            previous = StartCompileLocked();
         }
+        previous?.Release();
     }
 
     public CompiledSegment[] Segments {
@@ -57,7 +64,6 @@ public sealed class TextEngineCore : IDisposable {
     public TextEngineState State => state;
     /// <summary>Bumps on every compile start; with <see cref="State"/> it identifies the current result.</summary>
     public long Generation => Interlocked.Read(ref compileGeneration);
-    internal bool? NativeRendering { get; set; }
 
     public CompileDiagnostic[] GetDiagnostics() {
         lock (_lock) {
@@ -67,13 +73,22 @@ public sealed class TextEngineCore : IDisposable {
         }
     }
 
-    private void StartCompileLocked() {
-        state = TextEngineState.Compiling;
+    /// <summary>Returns the result it replaced at once, to be released outside the lock.</summary>
+    private CompiledTextSnapshot StartCompileLocked() {
         engineDiagnostic = null;
         long generation = ++compileGeneration;
         string source = text;
+        // Nothing to compile. An Fx may set another text every frame, which must not show the loading text.
+        if (source.IndexOf('{') < 0) {
+            var previous = current;
+            current = new CompiledTextSnapshot(source, [], new TextRenderPlan(source, []));
+            state = TextEngineState.Ready;
+            return previous;
+        }
+        state = TextEngineState.Compiling;
         var locals = localTags;
         _ = Task.Run(() => CompileInternal(source, locals, generation));
+        return null;
     }
 
     private void CompileInternal(string source, LocalTagSet locals, long generation) {
@@ -218,7 +233,7 @@ public sealed class TextEngineCore : IDisposable {
 
                 int needed = snapshot.Plan.OutputLength(scratchReplacements);
                 if (charBuffer.Length < needed) charBuffer = new char[Math.Max(needed, charBuffer.Length * 2)];
-                int written = snapshot.Plan.Compose(scratchReplacements, charBuffer, NativeRendering);
+                int written = snapshot.Plan.Compose(scratchReplacements, charBuffer);
                 (memoReplacements, scratchReplacements) = (scratchReplacements, memoReplacements);
                 return memoResult = new string(charBuffer, 0, written);
             } finally { snapshot.Release(); }
@@ -304,7 +319,7 @@ public sealed class TextEngineCore : IDisposable {
                 try {
                     var values = replacements.AsSpan(0, snapshot.Segments.Length);
                     Evaluate(snapshot, values, batch, 0);
-                    return snapshot.Plan.Compose(values, destination, NativeRendering);
+                    return snapshot.Plan.Compose(values, destination);
                 } finally { ArrayPool<string>.Shared.Return(replacements, clearArray: true); }
             } finally { snapshot.Release(); }
         }

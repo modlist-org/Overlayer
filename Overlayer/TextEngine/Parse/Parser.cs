@@ -1,5 +1,3 @@
-using Overlayer.Native;
-
 namespace Overlayer.TextEngine.Parse;
 
 public static class Parser {
@@ -8,8 +6,8 @@ public static class Parser {
             return [];
         }
 
-        Span<OvTagSpan> stackBuf = stackalloc OvTagSpan[32];
-        int count = OvTagScanner.Scan(input, stackBuf);
+        Span<TagSpan> stackBuf = stackalloc TagSpan[32];
+        int count = TagScanner.Scan(input, stackBuf);
         if (count == 0) {
             return [];
         }
@@ -18,12 +16,12 @@ public static class Parser {
             return BuildTags(input, stackBuf[..count]);
         }
 
-        var heapBuf = new OvTagSpan[count];
-        OvTagScanner.Scan(input, heapBuf);
+        var heapBuf = new TagSpan[count];
+        TagScanner.Scan(input, heapBuf);
         return BuildTags(input, heapBuf);
     }
 
-    private static List<ParsedTag> BuildTags(string input, ReadOnlySpan<OvTagSpan> spans) {
+    private static List<ParsedTag> BuildTags(string input, ReadOnlySpan<TagSpan> spans) {
         var tags = new List<ParsedTag>(spans.Length);
         for (int i = 0; i < spans.Length; i++) {
             ref readonly var s = ref spans[i];

@@ -1,7 +1,6 @@
 using System.Diagnostics;
 using Overlayer.Native;
 using Overlayer.Tag.Core;
-using Overlayer.Tag.Compile;
 using Overlayer.TextEngine.Parse;
 using Overlayer.TextEngine.Runtime;
 using Xunit;
@@ -27,17 +26,17 @@ public sealed class EnginePerformanceTests(ITestOutputHelper output) {
 
     [Fact]
     public void UnchangedNumericExpressionHasNoFormattingAllocation() {
-        var memo = new StringMemo<long>();
-        var text = ExprCore.FormatMemoizedResult(144.125, null, memo);
+        var memo = new ExprCore.NumberResult(null);
+        var text = memo.Format(144.125);
         long before = GC.GetAllocatedBytesForCurrentThread();
-        for (int i = 0; i < 10000; i++) ExprCore.FormatMemoizedResult(144.125, null, memo);
+        for (int i = 0; i < 10000; i++) memo.Format(144.125);
         long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
         Assert.Equal(0, allocated);
-        Assert.Same(text, ExprCore.FormatMemoizedResult(144.125, null, memo));
-        Assert.Equal("145", ExprCore.FormatMemoizedResult(145, null, memo));
-        Assert.Equal("NaN", ExprCore.FormatMemoizedResult(double.NaN, null, memo));
-        Assert.Equal("Infinity", ExprCore.FormatMemoizedResult(double.PositiveInfinity, null, memo));
-        Assert.Equal("-Infinity", ExprCore.FormatMemoizedResult(double.NegativeInfinity, null, memo));
+        Assert.Same(text, memo.Format(144.125));
+        Assert.Equal("145", memo.Format(145));
+        Assert.Equal("NaN", memo.Format(double.NaN));
+        Assert.Equal("Infinity", memo.Format(double.PositiveInfinity));
+        Assert.Equal("-Infinity", memo.Format(double.NegativeInfinity));
     }
 
     [Fact]
@@ -62,8 +61,8 @@ public sealed class EnginePerformanceTests(ITestOutputHelper output) {
             var method = engine.GetType().GetMethod("TryEvaluateFx");
             method.Invoke(engine, ["hello", null]);
         }, iterations);
-        var memo = new StringMemo<long>();
-        Measure("unchanged number memo", () => ExprCore.FormatMemoizedResult(144.125, null, memo), iterations);
+        var memo = new ExprCore.NumberResult(null);
+        Measure("unchanged number memo", () => memo.Format(144.125), iterations);
         Measure("unchanged number formatting", () => 144.125.ToString(System.Globalization.CultureInfo.InvariantCulture), iterations);
 
         foreach (int literalLength in new[] { 8, 64, 256, 4096, 16384 }) {
@@ -72,15 +71,10 @@ public sealed class EnginePerformanceTests(ITestOutputHelper output) {
             var values = Enumerable.Repeat("12345", 64).ToArray();
             var destination = new char[template.Length + 64];
             int frame = 0;
-            Measure($"compose managed literals={literalLength}", () => {
+            Measure($"compose literals={literalLength}", () => {
                 values[0] = (++frame & 1) == 0 ? "12345" : "54321";
-                plan.Compose(values, destination, native: false);
+                plan.Compose(values, destination);
             }, iterations);
-            Measure($"compose Zig incl packing literals={literalLength}", () => {
-                values[0] = (++frame & 1) == 0 ? "12345" : "54321";
-                plan.Compose(values, destination, native: true);
-            }, iterations);
-            Assert.True(OvTextRenderer.IsSupported);
         }
     }
 

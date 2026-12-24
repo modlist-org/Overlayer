@@ -11,11 +11,8 @@ using Xunit;
 
 namespace Overlayer.Tests;
 
+[Collection("ExprCore.TagLookupProvider")]
 public sealed class HybridEngineTests {
-    public sealed class TagBridge(Dictionary<string, TagCore> tags) {
-        public object Get(string name, params object[] args) => tags[name].Invoke(args);
-    }
-
     [Fact]
     public void ParameterizedJsTagsWorkThroughGeneratedTagProxyAndClrBridge() {
         using var v8 = new TestV8Host();
@@ -25,7 +22,8 @@ public sealed class HybridEngineTests {
             ["RequiredNumber"] = new("RequiredNumber", (ScriptObject)v8.Engine.Evaluate("((number) => number * 2 + 0.5)"),
                 ["number"], TagType.None)
         };
-        v8.Engine.AddHostObject("TagAccessHelper", new TagBridge(tags));
+        foreach (var tag in tags.Values) TagManager.Set(tag);
+        v8.Engine.AddHostObject("TagAccessHelper", new TagAccessHelper());
         v8.Engine.Execute(ImplJsGenerator.BuildJs(tags.Values));
         MainCore.V8 = v8;
         try {
@@ -39,20 +37,21 @@ public sealed class HybridEngineTests {
     public async Task ThrowingJsTagPreservesRawPlaceholderWithoutBreakingOtherTags() {
         using var v8 = new TestV8Host();
         var bad = new TagCore("Throws", (ScriptObject)v8.Engine.Evaluate("(() => { throw new Error('expected'); })"), [], TagType.None);
-        using var engine = new TextEngineCore { NativeRendering = true, Text = "A{Throws}B{Good}C" };
+        using var engine = new TextEngineCore { Text = "A{Throws}B{Good}C" };
         await Ready(engine);
         engine.Segments[0].Replacer.Getter = Compiler.Compile(bad, Parser.Parse("{Throws}")[0]).Get;
         engine.Segments[1].Replacer.Getter = () => "ok";
         Assert.Equal("A{Throws}BokC", engine.Get());
     }
-    [NativeFact]
-    public async Task StatefulJsTagsStayOrderedAndRichTextSurvivesNativeComposition() {
+
+    [Fact]
+    public async Task StatefulJsTagsStayOrderedAndRichTextSurvives() {
         using var v8 = new TestV8Host();
         v8.Engine.Execute("globalThis.n = 0;");
         var function = (ScriptObject)v8.Engine.Evaluate("(() => '<color=#ff00ff>' + (++globalThis.n) + '</color>')");
         var tag = new TagCore("Pulse", function, [], TagType.None);
         string prefix = new('x', 4096);
-        using var engine = new TextEngineCore { NativeRendering = true, Text = prefix + "{Pulse}|{Pulse}" };
+        using var engine = new TextEngineCore { Text = prefix + "{Pulse}|{Pulse}" };
         await Ready(engine);
         foreach (var segment in engine.Segments) {
             var parsed = Parser.Parse(segment.Replacer.Parsed.Raw)[0];
@@ -63,7 +62,6 @@ public sealed class HybridEngineTests {
         var output = new char[5000];
         int written = engine.RenderTo(output);
         Assert.Equal(prefix + "<color=#ff00ff>5</color>|<color=#ff00ff>6</color>", new string(output, 0, written));
-        Assert.True(OvTextRenderer.IsSupported);
     }
 
     [Fact]
@@ -100,12 +98,11 @@ public sealed class HybridEngineTests {
     }
 
     [NativeFact]
-    public void EvictionDoesNotInvalidateLiveNativeExpressions() {
-        Assert.True(O5Expr.IsSupported);
-        var original = ExprCore.Compile("t + 12345");
+    public void CollectionDoesNotFreeLiveNativeExpressions() {
+        var original = ExprCore.Compile("0 + 12345");
         Assert.Equal("12345", original());
         for (int i = 0; i < 300; i++) {
-            Assert.Equal(i.ToString(), ExprCore.Compile("t + " + i)());
+            Assert.Equal(i.ToString(), ExprCore.Compile("0 + " + i)());
             if (i % 100 == 0) { GC.Collect(); GC.WaitForPendingFinalizers(); }
         }
         GC.Collect();
@@ -113,45 +110,17 @@ public sealed class HybridEngineTests {
         Assert.Equal("12345", original());
     }
 
-    [NativeFact]
-    public void NativeAndManagedCompositionAgreeForAllOutputCapacities() {
+    [Fact]
+    public void CompositionFillsAnyCapacity() {
         const string source = "A{One}B{Two}C{Three}D";
         var plan = new TextRenderPlan(source, Parser.Parse(source));
         string[] values = [null, "", "🎵<color=#ffffff>42</color>"];
-        Assert.Equal("A{One}BC🎵<color=#ffffff>42</color>D".Length, plan.OutputLength(values));
+        const string whole = "A{One}BC🎵<color=#ffffff>42</color>D";
+        Assert.Equal(whole.Length, plan.OutputLength(values));
         for (int capacity = 0; capacity < 64; capacity++) {
-            var native = new char[capacity];
-            var managed = new char[capacity];
-            int n = plan.Compose(values, native, native: true);
-            int m = plan.Compose(values, managed, native: false);
-            Assert.True(OvTextRenderer.IsSupported);
-            Assert.Equal(m, n);
-            Assert.Equal(new string(managed, 0, m), new string(native, 0, n));
-        }
-        values[0] = "changed";
-        values[1] = "longer value";
-        values[2] = null;
-        var buffer = new char[128];
-        int written = plan.Compose(values, buffer, native: true);
-        Assert.Equal("AchangedBlonger valueC{Three}D", new string(buffer, 0, written));
-    }
-
-    [NativeFact]
-    public void NativeScannerMatchesManagedOnJsAndMalformedTemplates() {
-        string[] corpus = [
-            "🎵{Pulse} {Time:HH:mm:ss}", "{{escaped}} {Pulse}",
-            "{JSExpr: (() => { return `x:${1}`; })()}",
-            "{JSExpr: /* } */ ('}' + \"{\")} {Number:F2}",
-            "{ // }\n return [1, {x: 2}];\n}", "{unterminated", "{'\\'}still string'}",
-            string.Concat(Enumerable.Repeat("{Pulse}", 80))
-        ];
-        foreach (string source in corpus) {
-            var native = new OvTagSpan[100];
-            var managed = new OvTagSpan[100];
-            int count = OvTagScanner.Scan(source, native);
-            Assert.True(OvTagScanner.IsSupported);
-            Assert.Equal(OvTagScanner.ScanManaged(source, managed), count);
-            for (int i = 0; i < count; i++) Assert.Equal(managed[i], native[i]);
+            var buffer = new char[capacity];
+            int written = plan.Compose(values, buffer);
+            Assert.Equal(whole[..Math.Min(capacity, whole.Length)], new string(buffer, 0, written));
         }
     }
 
@@ -159,39 +128,6 @@ public sealed class HybridEngineTests {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         while (engine.State == TextEngineState.Compiling) await Task.Delay(1, timeout.Token);
         Assert.Equal(TextEngineState.Ready, engine.State);
-    }
-
-    [NativeFact]
-    public void ScannerAndRendererParityFuzz() {
-        var random = new Random(591);
-        const string alphabet = "ab{}()[]:'\"`\\/\n *?012";
-        for (int trial = 0; trial < 1000; trial++) {
-            var chars = new char[random.Next(1, 200)];
-            for (int i = 0; i < chars.Length; i++) chars[i] = alphabet[random.Next(alphabet.Length)];
-            string source = new(chars);
-            var nativeSpans = new OvTagSpan[64];
-            var managedSpans = new OvTagSpan[64];
-            int count = OvTagScanner.Scan(source, nativeSpans);
-            Assert.Equal(OvTagScanner.ScanManaged(source, managedSpans), count);
-            for (int i = 0; i < Math.Min(count, nativeSpans.Length); i++) Assert.Equal(managedSpans[i], nativeSpans[i]);
-        }
-
-        var template = string.Concat(Enumerable.Range(0, 20).Select(i => "literal" + i + "{Tag}"));
-        var plan = new TextRenderPlan(template, Parser.Parse(template));
-        var values = new string[20];
-        for (int frame = 0; frame < 1000; frame++) {
-            int slot = random.Next(values.Length);
-            values[slot] = random.Next(4) switch { 0 => null, 1 => "", 2 => "🎵", _ => new string('x', random.Next(1, 32)) };
-            int capacity = random.Next(512);
-            var native = new char[capacity];
-            var managed = new char[capacity];
-            int n = plan.Compose(values, native, native: true);
-            int m = plan.Compose(values, managed, native: false);
-            Assert.Equal(m, n);
-            Assert.Equal(new string(managed, 0, m), new string(native, 0, n));
-        }
-        Assert.True(OvTagScanner.IsSupported);
-        Assert.True(OvTextRenderer.IsSupported);
     }
 
     [Fact]

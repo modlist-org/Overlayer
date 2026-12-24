@@ -15,18 +15,6 @@ public sealed class GraphExpressionEngineTests {
     private static readonly Dictionary<string, TagCore> TestTags = new(StringComparer.OrdinalIgnoreCase);
 
     static GraphExpressionEngineTests() {
-        try {
-            string baseDir = AppContext.BaseDirectory;
-            string dir = Path.GetFullPath(Path.Combine(baseDir, "..", "..", "..", "..", "..", "O5Kit", "native", "zig-out", "lib"));
-            if (Directory.Exists(dir)) {
-                string so = Directory.GetFiles(dir, "O5KitNative.*").FirstOrDefault();
-                if (!string.IsNullOrEmpty(so)) {
-                    Environment.SetEnvironmentVariable("O5NATIVE_PATH", so);
-                }
-            }
-        } catch {
-        }
-
         var kpsMethod = typeof(FakeGraphTags).GetMethod(nameof(FakeGraphTags.MyKps), BindingFlags.Public | BindingFlags.Static);
         var fpsMethod = typeof(FakeGraphTags).GetMethod(nameof(FakeGraphTags.MyFps), BindingFlags.Public | BindingFlags.Static);
         TestTags["MyKps"] = new TagCore("MyKps", kpsMethod, TagType.None);
@@ -38,9 +26,8 @@ public sealed class GraphExpressionEngineTests {
         GraphExpressionEngine.DefaultTagLookup = (string name, out TagCore tag) => TestTags.TryGetValue(name, out tag);
     }
 
-    [Fact]
+    [NativeFact]
     public void PureMathExpression_UsesZigNative() {
-        if (!O5Expr.IsSupported) return;
         using var engine = new GraphExpressionEngine();
         engine.Compile("50 + 40 * Math.sin(t * 2)");
 
@@ -56,7 +43,6 @@ public sealed class GraphExpressionEngineTests {
 
     [NativeFact]
     public void JsOnlySyntax_RunsNativeWithJsSemantics() {
-        Assert.True(OvJsExpr.IsSupported);
         using var engine = new GraphExpressionEngine();
         engine.Compile("(Math.max(t, Tag(\"MyKps\")) << 36) + Math.round(-2.5) + Math.hypot(3, 4)");
         Assert.Equal(GraphExpressionEngine.EngineKind.ZigNative, engine.Kind);
@@ -67,9 +53,8 @@ public sealed class GraphExpressionEngineTests {
         Assert.Equal(0f, inf);
     }
 
-    [Fact]
+    [NativeFact]
     public void TagFuncExpression_UsesZigNativeWithFastGetter() {
-        if (!O5Expr.IsSupported) return;
         using var engine = new GraphExpressionEngine();
         engine.Compile("Tag(\"MyKps\") * 2");
 
@@ -82,9 +67,8 @@ public sealed class GraphExpressionEngineTests {
         Assert.Equal(30f, val);
     }
 
-    [Fact]
+    [NativeFact]
     public void BracketTagExpression_UsesZigNativeWithFastGetter() {
-        if (!O5Expr.IsSupported) return;
         using var engine = new GraphExpressionEngine();
         engine.Compile("{MyFps} / 2 + 5");
 
@@ -97,9 +81,8 @@ public sealed class GraphExpressionEngineTests {
         Assert.Equal(35f, val);
     }
 
-    [Fact]
+    [NativeFact]
     public void BareIdentifierTagExpression_UsesZigNative() {
-        if (!O5Expr.IsSupported) return;
         using var engine = new GraphExpressionEngine();
         engine.Compile("MyKps * 3");
 
@@ -112,9 +95,8 @@ public sealed class GraphExpressionEngineTests {
         Assert.Equal(45f, val);
     }
 
-    [Fact]
+    [NativeFact]
     public void MultiTagAndMathMixedExpression_UsesZigNative() {
-        if (!O5Expr.IsSupported) return;
         using var engine = new GraphExpressionEngine();
         engine.Compile("MyFps + MyKps * 2");
 
@@ -124,6 +106,28 @@ public sealed class GraphExpressionEngineTests {
         Assert.True(engine.Evaluate(0f, out float val));
         // 60 + 15 * 2 = 90
         Assert.Equal(90f, val);
+    }
+
+    [Fact]
+    public void EveryExpression_GivesTheSameWithAndWithoutTheLibrary() {
+        using var v8 = new TestV8Host();
+        v8.Engine.Execute("globalThis.Tag = { MyKps: () => 15, MyFps: () => 60 }; globalThis.MyKps = Tag.MyKps; globalThis.MyFps = Tag.MyFps; MyKps.valueOf = MyKps; MyFps.valueOf = MyFps;");
+        foreach (string code in new[] {
+            "Tag(\"MyKps\") + {MyFps} / t", "MyKps() > 10 ? 1 : 2", "MyKps > 20", "'12.5'", "null", "'x'", "0 / 0",
+            "clamp(MyFps, 0, 50) + round(t, 1)", "[1, 2, 3].reduce((a, b) => a + b) * {MyKps}", "nope + 1",
+        }) {
+            using var engine = new GraphExpressionEngine(v8Evaluator: js => (Microsoft.ClearScript.ScriptObject)v8.Engine.Evaluate(js));
+            engine.Compile(code);
+            bool ok = engine.Evaluate(4.26f, out float value);
+            string source = code.Replace("Tag(\"MyKps\")", "15").Replace("{MyFps}", "60").Replace("{MyKps}", "15").Replace("MyKps()", "15")
+                .Replace("MyKps", "15").Replace("MyFps", "60").Replace("clamp(60, 0, 50) + round(t, 1)", "54.3");
+            object expected = null;
+            try { expected = v8.Engine.Evaluate($"(t => ({source}))({4.26f:R})"); } catch { }
+            float number = float.NaN;
+            try { number = expected is null ? float.NaN : Convert.ToSingle(expected); } catch { }
+            Assert.True(ok == !float.IsNaN(number), code);
+            if (ok) Assert.Equal(number, value, 1e-5);
+        }
     }
 
     [Fact]

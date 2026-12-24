@@ -1,6 +1,7 @@
 using O5Kit.Core;
 using O5Kit.Input;
 using Overlayer.Tag.Core;
+using Overlayer.Tag.Runtime;
 using System.Globalization;
 using UnityEngine;
 
@@ -15,9 +16,11 @@ public static class KeyViewerInput {
     private static double kpsCache;
     private static readonly Dictionary<string, EasedKeys> eased = new(StringComparer.Ordinal);
     private static int easedTotal;
+    // Changes when the slots are dropped, so that bound calls look theirs up again.
+    private static int easedEpoch;
 
     private sealed class EasedKeys(string keyCodes) {
-        public readonly string[] Codes = string.IsNullOrWhiteSpace(keyCodes) ? [] : keyCodes.Split('|');
+        public readonly KeyCode[] Keys = string.IsNullOrWhiteSpace(keyCodes) ? [] : Array.ConvertAll(keyCodes.Split('|'), ParseKey);
         public readonly Dictionary<string, EaseState> Slots = new(StringComparer.Ordinal);
     }
 
@@ -40,18 +43,35 @@ public static class KeyViewerInput {
     /// name and caches the result for the current Unity frame.
     /// </summary>
     [Tag(Name = "KV_IsKeyHeld", Desc = "[KeyViewer] Returns true while the specified Unity key is held. Ex) {KV_IsKeyHeld:A}, {KV_IsKeyHeld:Space}")]
+    [FixedArguments(nameof(BindIsKeyHeld))]
     public static bool IsKeyHeld(string keyName) {
         if (string.IsNullOrWhiteSpace(keyName)) {
             return false;
         }
         if (!keyCache.TryGetValue(keyName, out KeyCode key)) {
-            if (!Enum.TryParse(keyName.Trim(), true, out key) || key == KeyCode.None) {
+            key = ParseKey(keyName);
+            if (key == KeyCode.None) {
                 return false;
             }
             if (keyCache.Count > 1024) {
                 keyCache.Clear();
             }
             keyCache[keyName] = key;
+        }
+        return IsHeld(key);
+    }
+
+    private static Func<bool> BindIsKeyHeld(object[] arguments) {
+        var key = ParseKey((string)arguments[0]);
+        return () => IsHeld(key);
+    }
+
+    private static KeyCode ParseKey(string name) =>
+        !string.IsNullOrWhiteSpace(name) && Enum.TryParse(name.Trim(), true, out KeyCode key) ? key : KeyCode.None;
+
+    private static bool IsHeld(KeyCode key) {
+        if (key == KeyCode.None) {
+            return false;
         }
 
         int frame = Time.frameCount;
@@ -93,6 +113,7 @@ public static class KeyViewerInput {
     /// set for KeyViewer's profile-level (any key pressed) animation.
     /// </summary>
     [Tag(Name = "KV_EaseScalar", Desc = "[KeyViewer] Smoothly interpolates a KeyViewer PressRelease scalar")]
+    [FixedArguments(nameof(BindEaseScalar))]
     public static double EaseScalar(
         string keyCodes,
         string slot,
@@ -105,23 +126,62 @@ public static class KeyViewerInput {
     ) {
         if (string.IsNullOrEmpty(slot)) return ParseNumber(releasedValue);
 
-        int frame = Time.frameCount;
-        if (!eased.TryGetValue(keyCodes ?? string.Empty, out var keys)) {
+        var state = FindSlot(keyCodes, slot, out var keys);
+        return Advance(state, keys, releasedValue, pressedValue, pressedDuration, pressedEase, releasedDuration, releasedEase);
+    }
+
+    private static Func<double> BindEaseScalar(object[] arguments) {
+        string At(int index) => (string)arguments[index];
+        string keyCodes = At(0), slot = At(1), releasedValue = At(2), pressedValue = At(3);
+        string pressedDuration = At(4), pressedEase = At(5), releasedDuration = At(6), releasedEase = At(7);
+        if (string.IsNullOrEmpty(slot)) {
+            double fixedValue = ParseNumber(releasedValue);
+            return () => fixedValue;
+        }
+        EaseState state = null;
+        EasedKeys keys = null;
+        int epoch = 0;
+        return () => {
+            if (state == null || epoch != easedEpoch) {
+                state = FindSlot(keyCodes, slot, out keys);
+                epoch = easedEpoch;
+            }
+            return Advance(state, keys, releasedValue, pressedValue, pressedDuration, pressedEase, releasedDuration, releasedEase);
+        };
+    }
+
+    private static EaseState FindSlot(string keyCodes, string slot, out EasedKeys keys) {
+        if (!eased.TryGetValue(keyCodes ?? string.Empty, out keys)) {
             eased[keyCodes ?? string.Empty] = keys = new EasedKeys(keyCodes);
         }
         if (!keys.Slots.TryGetValue(slot, out var state)) {
             if (easedTotal > 8192) {
                 eased.Clear();
                 easedTotal = 0;
+                easedEpoch++;
                 eased[keyCodes ?? string.Empty] = keys = new EasedKeys(keyCodes);
             }
             state = new EaseState();
             keys.Slots[slot] = state;
             easedTotal++;
         }
+        return state;
+    }
+
+    private static double Advance(
+        EaseState state,
+        EasedKeys keys,
+        string releasedValue,
+        string pressedValue,
+        string pressedDuration,
+        string pressedEase,
+        string releasedDuration,
+        string releasedEase
+    ) {
+        int frame = Time.frameCount;
         if (state.CacheFrame == frame) return state.CacheValue;
 
-        bool isPressed = AnyKeyHeld(keys.Codes);
+        bool isPressed = AnyHeld(keys.Keys);
         // Unscaled clock: KeyViewer tweens keep running while the game is
         // paused (timeScale = 0 freezes Time.time/Time.deltaTime).
         float now = Time.unscaledTime;
@@ -148,9 +208,9 @@ public static class KeyViewerInput {
         return state.CacheValue;
     }
 
-    private static bool AnyKeyHeld(string[] codes) {
-        for (int i = 0; i < codes.Length; i++) {
-            if (IsKeyHeld(codes[i])) return true;
+    private static bool AnyHeld(KeyCode[] keys) {
+        for (int i = 0; i < keys.Length; i++) {
+            if (IsHeld(keys[i])) return true;
         }
         return false;
     }

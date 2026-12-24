@@ -4,6 +4,8 @@ using System.Text;
 using Newtonsoft.Json.Linq;
 using Overlayer.Core;
 using Overlayer.IO.Interface;
+using Overlayer.Native;
+using Overlayer.Tag.Runtime;
 using Overlayer.TextEngine.Core;
 
 namespace Overlayer.IO.Fx;
@@ -36,12 +38,14 @@ public abstract class FxValue {
     private protected static void BumpFxVersion() => Interlocked.Increment(ref fxVersion);
 
     protected static readonly ConcurrentDictionary<Type, Func<string, object>> Converters = new();
+    private protected static volatile int converterEpoch;
 
     protected static readonly ConcurrentDictionary<Type, Func<JToken, object>> RawReaders = new();
 
     protected static readonly ConcurrentDictionary<Type, Func<object, JToken>> RawWriters = new();
 
     public static void ClearConverters() {
+        converterEpoch++;
         Converters.Clear();
         RawReaders.Clear();
         RawWriters.Clear();
@@ -152,7 +156,7 @@ public abstract class FxValue {
 public sealed class FxValue<T> : FxValue, IFxValue, ISettingsFile, ICopyable<FxValue<T>>, IDisposable {
     static FxValue() {
         if (typeof(T).IsEnum) {
-            RegisterConverter(raw => {
+            Register(raw => {
                 if (string.IsNullOrWhiteSpace(raw)) return default!;
                 if (int.TryParse(raw, out var intVal)) return (T)Enum.ToObject(typeof(T), intVal);
                 try {
@@ -160,7 +164,7 @@ public sealed class FxValue<T> : FxValue, IFxValue, ISettingsFile, ICopyable<FxV
                 } catch {
                     return default!;
                 }
-            });
+            }, null, pure: true);
             return;
         }
 
@@ -186,21 +190,41 @@ public sealed class FxValue<T> : FxValue, IFxValue, ISettingsFile, ICopyable<FxV
         }
     }
 
-    // The converter in Converters and the same one without boxing its result.
-    private static Tuple<Func<string, object>, Func<string, T>> registered;
+    /// <summary>Makes a value of the numbers an Fx returned as an array; false when their count does not fit.</summary>
+    internal delegate bool ArrayReader(ReadOnlySpan<float> numbers, out T value);
 
-    public static void RegisterConverter(Func<string, T> converter) {
-        Func<string, object> boxed = s => converter(s)!;
-        registered = Tuple.Create(boxed, converter);
-        Converters[typeof(T)] = boxed;
+    private sealed class Converter(Func<string, T> convert, ArrayReader reader, bool pure, int epoch) {
+        public readonly Func<string, T> Convert = convert;
+        public readonly ArrayReader Reader = reader;
+        /// <summary>Whether a text always converts to the same value.</summary>
+        public readonly bool Pure = pure;
+        public readonly int Epoch = epoch;
     }
 
-    // What Convert.ChangeType(JsBatch.Narrow(value)) returns, without the boxes. Null for types that still use it.
-    private static readonly Func<double, T> FromNumber = (Func<double, T>)(
-        typeof(T) == typeof(float) ? (Func<double, float>)(value => value == 0 ? 0f : (float)value)
-        : typeof(T) == typeof(double) ? (Func<double, double>)(value => value == 0 ? 0d : value)
-        : typeof(T) == typeof(int) ? (Func<double, int>)Convert.ToInt32
-        : (object)null);
+    private static Converter registered;
+
+    public static void RegisterConverter(Func<string, T> converter) => Register(converter, null, pure: false);
+
+    internal static void RegisterConverter(Func<string, T> converter, ArrayReader reader) => Register(converter, reader, pure: false);
+
+    private static void Register(Func<string, T> converter, ArrayReader reader, bool pure) {
+        registered = new Converter(converter, reader, pure, converterEpoch);
+        Converters[typeof(T)] = s => converter(s)!;
+    }
+
+    private enum Family { Registered, Number, Text }
+
+    private static readonly Family ValueFamily = typeof(T) == typeof(string) ? Family.Text
+        : !typeof(T).IsEnum && Type.GetTypeCode(typeof(T)) is TypeCode.Boolean or >= TypeCode.SByte and <= TypeCode.Decimal
+            ? Family.Number : Family.Registered;
+
+    // What Convert.ChangeType(JsBatch.Narrow(value)) returns, without the boxes.
+    private static readonly Func<double, T> FromNumber = (Func<double, T>)(object)(
+        typeof(T) == typeof(float) ? (object)(Func<double, float>)(value => value == 0 ? 0f : (float)value)
+        : typeof(T) == typeof(double) ? (object)(Func<double, double>)(value => value == 0 ? 0d : value)
+        : typeof(T) == typeof(int) ? (object)(Func<double, int>)Convert.ToInt32
+        : typeof(T) == typeof(bool) ? (object)(Func<double, bool>)(value => value != 0)
+        : (Func<double, T>)(value => (T)Convert.ChangeType(JsBatch.Narrow(value), typeof(T), CultureInfo.InvariantCulture)));
 
     public static void RegisterRawReader(Func<JToken, T> reader) {
         RawReaders[typeof(T)] = t => reader(t)!;
@@ -212,17 +236,20 @@ public sealed class FxValue<T> : FxValue, IFxValue, ISettingsFile, ICopyable<FxV
 
     private T staticValue = default!;
 
-    // Cached WrapJsBlock result keyed by the source string reference; a
-    // single immutable pair so a cross-thread read never sees a torn update.
-    private Tuple<string, string> wrappedJs;
-
-    // Per source text (by reference): the sanitized text and, for numeric
-    // types, its native program. Pure numeric JS skips V8 entirely; anything
-    // else (Tag proxies, statements, strings) still runs in V8 as before.
-    private sealed class Prepared(string source, string sanitized, Native.NativeExpression native) {
+    /// <summary>What has to be worked out only once per text.</summary>
+    private sealed class Prepared(string source) {
         public readonly string Source = source;
-        public readonly string Sanitized = sanitized;
-        public readonly Native.NativeExpression Native = native;
+        /// <summary>Without invisible characters.</summary>
+        public readonly string Code = SanitizeJsExpression(source);
+        /// <summary>What V8 runs.</summary>
+        public string Script => field ??= WrapJsBlock(Code);
+        /// <summary>Null when only V8 can run the text.</summary>
+        public TagExpression Native;
+        public bool HasConstant;
+        public T Constant;
+        public float[] ConstantArray;
+        /// <summary>Of the constant.</summary>
+        public Converter Converter;
     }
 
     private Prepared prepared;
@@ -232,36 +259,14 @@ public sealed class FxValue<T> : FxValue, IFxValue, ISettingsFile, ICopyable<FxV
     /// <summary>Tags registered by this value's Fx code (<c>RegisterTag</c>); null when none.</summary>
     public Tag.Core.LocalTagSet LocalTags => UseFx ? localTagScope?.Tags : null;
 
-    private Prepared Prepare(string source) {
-        var cached = prepared;
-        if (cached != null && ReferenceEquals(cached.Source, source)) {
-            return cached;
+    private static Prepared Prepare(string source) {
+        var result = new Prepared(source);
+        if (!string.IsNullOrEmpty(result.Code)) {
+            var native = TagExpression.Create(result.Code, OvExpr.Statements);
+            // Arrays make vectors and colors, single values everything else.
+            result.Native = native == null || (ValueFamily == Family.Registered ? native.ReturnsArray : native.ReturnsScalar) ? native : null;
         }
-
-        string sanitized = SanitizeJsExpression(source);
-        Native.NativeExpression native = null;
-        if (IsNumericType && !string.IsNullOrEmpty(sanitized)) {
-            nint handle = Native.OvJsExpr.Compile(sanitized.Trim());
-            if (handle != 0) {
-                native = new Native.NativeExpression(handle, js: true);
-            }
-        }
-        prepared = cached = new Prepared(source, sanitized, native);
-        return cached;
-    }
-
-    private static readonly bool IsNumericType = !typeof(T).IsEnum
-        && Type.GetTypeCode(typeof(T)) is >= TypeCode.SByte and <= TypeCode.Decimal;
-
-    private string GetWrappedJs(string rendered) {
-        var cached = wrappedJs;
-        if (cached != null && ReferenceEquals(cached.Item1, rendered)) {
-            return cached.Item2;
-        }
-
-        var wrapped = SanitizeJsExpression(WrapJsBlock(rendered));
-        wrappedJs = Tuple.Create(rendered, wrapped);
-        return wrapped;
+        return result;
     }
 
     public T Value {
@@ -359,83 +364,151 @@ public sealed class FxValue<T> : FxValue, IFxValue, ISettingsFile, ICopyable<FxV
             return staticValue;
         }
 
-        var rendered = Engine.Text;
-        if (string.IsNullOrEmpty(rendered)) {
+        string source = Engine.Text;
+        if (string.IsNullOrEmpty(source)) {
             return staticValue;
         }
 
-        Prepared prep = null;
-        if (typeof(T) != typeof(string)) {
-            prep = Prepare(rendered);
-            rendered = prep.Sanitized;
-            if (string.IsNullOrEmpty(rendered)) {
-                return staticValue;
-            }
+        // The setter keeps the instance while the text is the same.
+        var fx = prepared;
+        if (fx == null || !ReferenceEquals(fx.Source, source)) {
+            prepared = fx = Prepare(source);
         }
+        return ValueFamily switch {
+            Family.Number => EvaluateNumber(fx),
+            Family.Text => (T)(object)EvaluateText(fx),
+            _ => EvaluateRegistered(fx),
+        };
+    }
 
-        var targetType = typeof(T);
-        var typeCode = Type.GetTypeCode(targetType);
-        if (targetType == typeof(string)) {
-            try {
+    private T EvaluateNumber(Prepared fx) {
+        if (fx.HasConstant) {
+            return fx.Constant;
+        }
+        if (string.IsNullOrEmpty(fx.Code)) {
+            return staticValue;
+        }
+        try {
+            if (fx.Native != null && fx.Native.TryEvaluate(out var value)) {
+                switch (value.Kind) {
+                    case OvKind.Number or OvKind.Boolean:
+                        T number = FromNumber(value.Number);
+                        if (fx.Native.IsConstant) {
+                            fx.Constant = number;
+                            fx.HasConstant = true;
+                        }
+                        return number;
+                    case OvKind.Text:
+                        return (T)Convert.ChangeType(value.Text, typeof(T), CultureInfo.InvariantCulture);
+                }
+            } else if (TryEvaluateSanitizedJs(fx.Script, out var result)) {
+                return (T)Convert.ChangeType(result, typeof(T), CultureInfo.InvariantCulture);
+            }
+        } catch {
+        }
+        return FxNumeric.TryEvaluate(fx.Code, typeof(T), out var plain) ? (T)plain : staticValue;
+    }
+
+    // The last text and, when it was made of a number, that number's bits.
+    private string lastText;
+    private long lastNumber;
+    private bool lastWasNumber;
+
+    private string EvaluateText(Prepared fx) {
+        try {
+            string text = null;
+            if (fx.Native != null && fx.Native.TryEvaluate(out var value, lastText)) {
+                text = value.Kind switch {
+                    OvKind.Text => value.Text,
+                    OvKind.Boolean => value.Number != 0 ? bool.TrueString : bool.FalseString,
+                    OvKind.Number => NumberText(value.Number),
+                    _ => null,
+                };
+                lastText = text;
+                if (value.Kind != OvKind.Number) {
+                    lastWasNumber = false;
+                }
+                // Tags the previous text registered go away with it.
+                if (localTagScope?.Tags != null) {
+                    localTagScope.Begin();
+                    localTagScope.End(true);
+                }
+            } else {
                 var scope = localTagScope ??= new Tag.Core.LocalTagScope();
                 bool ok = false;
-                object jsResult = null;
+                object result = null;
                 scope.Begin();
                 try {
-                    ok = TryEvaluateSanitizedJs(GetWrappedJs(rendered), out jsResult);
+                    ok = TryEvaluateSanitizedJs(fx.Script, out result);
                 } finally {
                     scope.End(ok);
                 }
-                if (ok && jsResult != null) {
-                    var text = Convert.ToString(jsResult, CultureInfo.InvariantCulture);
-                    if (!string.IsNullOrEmpty(text)) {
-                        return (T)(object)text;
-                    }
+                if (ok) {
+                    text = Convert.ToString(result, CultureInfo.InvariantCulture);
                 }
-            } catch {
             }
-            return (T)(object)(Engine.Get() ?? rendered);
+            if (!string.IsNullOrEmpty(text)) {
+                return text;
+            }
+        } catch {
         }
-        if (!targetType.IsEnum && (typeCode == TypeCode.Boolean || (typeCode >= TypeCode.SByte && typeCode <= TypeCode.Decimal))) {
-            // Same value V8 would return for `{ expr }`, narrowed like ClearScript.
-            if (prep?.Native != null && prep.Native.Evaluate(out double native)) {
-                try {
-                    if (FromNumber != null) {
-                        return FromNumber(native);
-                    }
-                    return (T)Convert.ChangeType(Tag.Runtime.JsBatch.Narrow(native), targetType, CultureInfo.InvariantCulture);
-                } catch {
-                }
-            } else if (TryEvaluateSanitizedJs(GetWrappedJs(rendered), out var jsResult)) {
-                try {
-                    return (T)Convert.ChangeType(jsResult, targetType, CultureInfo.InvariantCulture);
-                } catch {
-                }
-            }
-            try {
-                if (FxNumeric.TryEvaluate(rendered, targetType, out var numeric) && numeric != null) {
-                    return (T)numeric;
-                }
-                return staticValue;
-            } catch {
-                return staticValue;
-            }
-        }
+        return Engine.Get() ?? fx.Source;
+    }
 
-        if (!Converters.TryGetValue(targetType, out var converter))
+    private string NumberText(double value) {
+        long bits = BitConverter.DoubleToInt64Bits(value);
+        if (!lastWasNumber || bits != lastNumber) {
+            lastText = Convert.ToString(JsBatch.Narrow(value), CultureInfo.InvariantCulture);
+            lastNumber = bits;
+            lastWasNumber = true;
+        }
+        return lastText;
+    }
+
+    private T EvaluateRegistered(Prepared fx) {
+        var converter = registered;
+        if (converter == null || converter.Epoch != converterEpoch && !converter.Pure) {
             throw new InvalidOperationException(
-                $"Type '{targetType.FullName}' requires a custom converter to be registered via FxValue<{targetType.Name}>.RegisterConverter().");
+                $"Type '{typeof(T).FullName}' requires a custom converter to be registered via FxValue<{typeof(T).Name}>.RegisterConverter().");
+        }
+        if (fx.HasConstant && ReferenceEquals(fx.Converter, converter)) {
+            return fx.Constant;
+        }
+        if (string.IsNullOrEmpty(fx.Code)) {
+            return staticValue;
+        }
         try {
-            var own = registered;
-            if (own != null && ReferenceEquals(own.Item1, converter)) {
-                T converted = own.Item2(rendered);
-                return converted is null ? staticValue : converted;
+            if (converter.Reader != null && fx.Native != null && TryReadArray(fx, converter.Reader, out T value)) {
+                return value ?? staticValue;
             }
-            var result = converter(rendered);
-            return result is T typedResult ? typedResult : staticValue;
+            T converted = converter.Convert(fx.Code);
+            if (converter.Pure) {
+                fx.Constant = converted;
+                fx.Converter = converter;
+                fx.HasConstant = true;
+            }
+            return converted ?? staticValue;
         } catch {
             return staticValue;
         }
+    }
+
+    [System.Runtime.CompilerServices.SkipLocalsInit]
+    private static bool TryReadArray(Prepared fx, ArrayReader reader, out T value) {
+        if (fx.ConstantArray != null) {
+            return reader(fx.ConstantArray, out value);
+        }
+        Span<float> numbers = stackalloc float[FxConverters.MaxComponents];
+        int count = fx.Native.EvaluateArray(numbers);
+        if (count is <= 0 or > FxConverters.MaxComponents) {
+            value = default;
+            return false;
+        }
+        numbers = numbers[..count];
+        if (fx.Native.IsConstant) {
+            fx.ConstantArray = numbers.ToArray();
+        }
+        return reader(numbers, out value);
     }
 
     // Safe serializer for primitive types, enums, collections, and custom objects.

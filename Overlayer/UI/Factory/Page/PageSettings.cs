@@ -381,11 +381,6 @@ internal static class PageSettings {
         rawInputToggle = O5Factory.Toggle(O5KitAdapters.Ctx, rawInputRow, "use_raw_input", new O5ToggleOptions { DefaultValue = defSet.UseRawInput, Value = MainCore.Conf.UseRawInput, OnChanged = toggle => {
                 MainCore.Conf.UseRawInput = toggle;
                 MainCore.ConfMgr.RequestSave();
-                if (toggle) {
-                    OvRawInput.Start();
-                } else {
-                    OvRawInput.Stop();
-                }
             }, Text = "Use OS Raw Input" });
         rawInputToggle.Rect.AddToolTip(O5KitAdapters.Ctx, () => MainCore.Tr.Get(
             "DESC_USE_RAW_INPUT",
@@ -849,11 +844,6 @@ internal static class PageSettings {
         O5KitAdapters.RefreshFonts();
         UICore.RegisterToggleShortcut();
         HudEdit.HudEditor.RegisterShortcut();
-        if (MainCore.Conf.UseRawInput.Value) {
-            OvRawInput.Start();
-        } else {
-            OvRawInput.Stop();
-        }
         Patch.LinuxTextInputFix.ApplyFromConfig();
         UICore.ApplyTabMode(MainCore.Conf.TabLabelMode.Value, animate: false);
         PanelTransition.ApplyOpacity();

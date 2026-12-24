@@ -11,11 +11,15 @@ public sealed class KpsTracker : IRuntimeTick {
 
     private const int MaxWindowMs = 10000;
     private const int MaxSamples = 1024;
+    private const int IdleMilliseconds = 10000;
+    private const int RetryMilliseconds = 3000;
 
     private static readonly KeyCode[] KeyboardKeys = BuildKeyboardKeys();
-    private readonly long ring = O5Ring.Create(MaxSamples);
+    private readonly DecayingCounter ring = new(MaxSamples, MaxWindowMs / 1000d);
     private readonly Dictionary<int, (double value, double next)> held = [];
     private readonly object gate = new();
+    private int askedAt = Environment.TickCount - IdleMilliseconds;
+    private int startedAt = Environment.TickCount - RetryMilliseconds - 1;
 
     public KpsTracker() {
         Instance = this;
@@ -25,7 +29,7 @@ public sealed class KpsTracker : IRuntimeTick {
 
     public void ReportKeyPress() {
         lock (gate) {
-            O5Ring.Push(ring, UnityEngine.Time.realtimeSinceStartup);
+            ring.Add(UnityEngine.Time.realtimeSinceStartup);
         }
     }
 
@@ -37,19 +41,23 @@ public sealed class KpsTracker : IRuntimeTick {
             useRaw = true;
         }
 
+        int tick = Environment.TickCount;
         bool rawActive = false;
-        if (useRaw && OvRawInput.IsSupported) {
-            if (!OvRawInput.IsRunning) {
+        // The system passes every key through the reader, so it runs only while someone shows the value.
+        if (useRaw && unchecked(tick - askedAt) is >= 0 and < IdleMilliseconds) {
+            if (!OvRawInput.IsRunning && unchecked(tick - startedAt) is < 0 or > RetryMilliseconds) {
+                startedAt = tick;
                 OvRawInput.Start();
             }
             if (OvRawInput.IsRunning) {
                 rawActive = true;
                 uint count = OvRawInput.PollCount();
-                if (count > 0) {
+                // Unity does not report what is typed into other windows either.
+                if (count > 0 && Application.isFocused) {
                     double now = UnityEngine.Time.realtimeSinceStartup;
                     lock (gate) {
                         for (uint i = 0; i < count; i++) {
-                            O5Ring.Push(ring, now);
+                            ring.Add(now);
                         }
                     }
                 }
@@ -64,18 +72,15 @@ public sealed class KpsTracker : IRuntimeTick {
             if (keys > 0) {
                 lock (gate) {
                     for (int i = 0; i < keys; i++) {
-                        O5Ring.Push(ring, now);
+                        ring.Add(now);
                     }
                 }
             }
         }
-
-        lock (gate) {
-            O5Ring.Prune(ring, UnityEngine.Time.realtimeSinceStartup, MaxWindowMs / 1000d);
-        }
     }
 
     public double Rate(int windowMs) {
+        askedAt = Environment.TickCount;
         double now = UnityEngine.Time.realtimeSinceStartup;
         if (windowMs <= 0) {
             return DecaySum(now);
@@ -94,8 +99,7 @@ public sealed class KpsTracker : IRuntimeTick {
 
     private double DecaySum(double now) {
         lock (gate) {
-            O5Ring.Prune(ring, now, MaxWindowMs / 1000d);
-            return O5Ring.DecaySum(ring, now);
+            return ring.Sum(now);
         }
     }
 

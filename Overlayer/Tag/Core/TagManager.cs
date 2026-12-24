@@ -18,6 +18,9 @@ public static class TagManager {
 
     public static int Count => _tags.Count;
 
+    /// <summary>Changes identity whenever the set of global tags does.</summary>
+    internal static object Snapshot => _tags;
+
     /// <summary>The set of global tags changed. Raised on whichever thread changed it.</summary>
     public static event Action Changed;
 

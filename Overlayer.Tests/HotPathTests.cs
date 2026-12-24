@@ -57,7 +57,6 @@ public sealed class HotPathTests {
         Assert.Equal("99.13", render());
         number = 9.13;
         Assert.Equal("9.13", render());
-        Assert.Equal(O5Fmt.FormatString(1234.5, "F1"), O5Fmt.FormatString(1234.5, "F1", "1234.6"));
     }
 
     [Fact]
@@ -159,13 +158,13 @@ public sealed class HotPathTests {
         Assert.Equal(expected, value.Evaluate());
     }
 
-    [Fact]
+    [NativeFact]
     public void FxFloat_HasNoNegativeZero() {
         Assert.Equal(0, BitConverter.SingleToInt32Bits(FxValue<float>.FromExpression("-1 * 0").Evaluate()));
         Assert.Equal(0.1f, FxValue<float>.FromExpression("0.2 / 2").Evaluate());
     }
 
-    [Fact]
+    [NativeFact]
     public void FxVectors_DoNotShareTheirBuffer() {
         FxConverters.RegisterDefaultConverters();
         Assert.Equal(new Color(1, 2, 3, 4), FxValue<Color>.FromExpression("[1, 2, 3, 4]").Evaluate());
@@ -206,6 +205,44 @@ public sealed class HotPathTests {
         UnityEngine.Time.frameCount++;
         UnityEngine.Input.Held.Clear();
         UnityEngine.Input.Held.UnionWith(keys);
+    }
+
+    [Fact]
+    public void BoundKeyViewerCalls_GiveWhatTheTagsGive() {
+        Func<T> Bind<T>(string method, params object[] arguments) =>
+            new TagCore(method, typeof(KeyViewerInput).GetMethod(method)!, TagType.None).CreateReader<T>(arguments);
+        string slot = Guid.NewGuid().ToString("N");
+        object[] Ease(string name) => ["A|b", name, "1", "0.5", "0.1", "OutExpo", "0.2", "Linear"];
+        var tag = typeof(KeyViewerInput).GetMethod(nameof(KeyViewerInput.EaseScalar))!;
+        var bound = Bind<double>(nameof(KeyViewerInput.EaseScalar), Ease(slot + "1"));
+        Assert.Equal(1, Bind<double>(nameof(KeyViewerInput.EaseScalar), "A", "", "1", "2", "1", "", "1", "")());
+        var held = Bind<bool>(nameof(KeyViewerInput.IsKeyHeld), " b ");
+        Assert.False(Bind<bool>(nameof(KeyViewerInput.IsKeyHeld), "nope")());
+        var random = new Random(2);
+        for (int i = 0; i < 300; i++) {
+            Frame(random.Next(4) switch { 0 => [KeyCode.A], 1 => [KeyCode.B], _ => i % 40 < 20 ? [KeyCode.A] : [] });
+            UnityEngine.Time.unscaledTime += 0.016f;
+            Assert.Equal((double)tag.Invoke(null, Ease(slot + "2"))!, bound());
+            Assert.Equal(KeyViewerInput.IsKeyHeld("B"), held());
+            // The same slot, however it is called.
+            Assert.Equal(bound(), (double)tag.Invoke(null, Ease(slot + "1"))!);
+        }
+        for (int i = 0; i < 8200; i++) KeyViewerInput.EaseScalar("A", slot + "x" + i, "1", "0", "1", "", "1", "");
+        Frame();
+        Assert.Equal((double)tag.Invoke(null, Ease(slot + "1"))!, bound());
+    }
+
+    [Fact]
+    public void TextWithoutTags_IsReadyAtOnce() {
+        using var engine = new Overlayer.TextEngine.Core.TextEngineCore { Text = "a" };
+        for (int i = 0; i < 10; i++) {
+            engine.Text = "Combo " + i;
+            Assert.Equal("Combo " + i, engine.Get());
+        }
+        engine.Text = "{1 + 1} x";
+        engine.Text = "plain";
+        Thread.Sleep(50);
+        Assert.Equal("plain", engine.Get());
     }
 
     [Fact]

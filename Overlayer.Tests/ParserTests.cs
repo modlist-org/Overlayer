@@ -59,11 +59,10 @@ public sealed class ParserTests {
         Assert.Equal("F0", tags[1].Format);
     }
 
-    [NativeFact]
-    public void NativeScanner_DirectSpanScan_ReturnsExpectedSpans() {
-        Assert.True(Overlayer.Native.O5Native.IsAvailable);
-        Span<Overlayer.Native.OvTagSpan> spans = stackalloc Overlayer.Native.OvTagSpan[16];
-        int count = Overlayer.Native.OvTagScanner.Scan("{Bpm:F2} text {2 + 3 * 4}", spans);
+    [Fact]
+    public void Scanner_DirectSpanScan_ReturnsExpectedSpans() {
+        Span<TagSpan> spans = stackalloc TagSpan[16];
+        int count = TagScanner.Scan("{Bpm:F2} text {2 + 3 * 4}", spans);
         Assert.Equal(2, count);
 
         // First span: {Bpm:F2}
@@ -75,41 +74,6 @@ public sealed class ParserTests {
         // Second span: {2 + 3 * 4}
         Assert.Equal(9u, spans[1].ExprLen);
         Assert.Equal(0u, spans[1].FmtLen);
-    }
-
-    [NativeFact]
-    public void PureMathExpression_EvaluatesDirectly() {
-        var tags = Parser.Parse("{2 + 3 * 4}");
-        var tag = Assert.Single(tags);
-        Assert.Equal("2 + 3 * 4", tag.Expression);
-        Assert.Null(tag.Format);
-
-        // Native O5Expr engine evaluates arithmetic to 14
-        long h = Overlayer.Native.O5Expr.Compile(tag.Expression);
-        Assert.True(h > 0);
-        Assert.True(Overlayer.Native.O5Expr.TryEval(h, out double val));
-        Assert.Equal(14.0, val);
-        Overlayer.Native.O5Expr.Free(h);
-    }
-
-    [NativeFact]
-    public void FastFormatter_NativeZig_FormatsCorrectly() {
-        Assert.True(Overlayer.Native.O5Fmt.IsSupported);
-
-        Assert.Equal("1234.57", Overlayer.Native.O5Fmt.FormatString(1234.567, "F2"));
-        Assert.Equal("1,234,567.89", Overlayer.Native.O5Fmt.FormatString(1234567.89, "N2"));
-        Assert.Equal("0042", Overlayer.Native.O5Fmt.FormatString(42.0, "D4"));
-        Assert.Equal("85.60%", Overlayer.Native.O5Fmt.FormatString(0.856, "P2"));
-        Assert.Equal("00FF", Overlayer.Native.O5Fmt.FormatString(255.0, "X4"));
-        Assert.Equal("12.34", Overlayer.Native.O5Fmt.FormatString(12.34, "G"));
-        Assert.Equal("1.23E+003", Overlayer.Native.O5Fmt.FormatString(1234.5, "E2"));
-
-        // Custom formats: 0, #, ., ,, %
-        Assert.Equal("5.00", Overlayer.Native.O5Fmt.FormatString(5.0, "0.00"));
-        Assert.Equal("5.1", Overlayer.Native.O5Fmt.FormatString(5.1, "0.##"));
-        Assert.Equal("1,234,567", Overlayer.Native.O5Fmt.FormatString(1234567.0, "#,##0"));
-        Assert.Equal("007", Overlayer.Native.O5Fmt.FormatString(7.0, "000"));
-        Assert.Equal("12.3%", Overlayer.Native.O5Fmt.FormatString(0.123, "0.0%"));
     }
 
     [NativeFact]

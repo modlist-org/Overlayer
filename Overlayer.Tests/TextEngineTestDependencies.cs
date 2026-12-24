@@ -54,7 +54,11 @@ namespace Overlayer.Tag.Core {
         public static bool TryGet(string name, out TagCore tag)
             => (LocalTagSet.Current != null && LocalTagSet.Current.TryGet(name, out tag)) || tags.TryGetValue(name, out tag);
         public static List<TagCore> GetAllTags() => [.. tags.Values];
-        public static void Set(TagCore tag) => tags[tag.Name] = tag;
+        internal static volatile object Snapshot = new();
+        public static void Set(TagCore tag) {
+            tags[tag.Name] = tag;
+            Snapshot = new();
+        }
     }
 }
 

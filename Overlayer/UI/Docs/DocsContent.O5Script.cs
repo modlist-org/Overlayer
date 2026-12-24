@@ -86,7 +86,7 @@ internal static partial class DocsContent {
                 Tr("DOCS_O5S_TYPES_TBL_H2", "Behavior in Overlayer"),
                 ("num", Tr("DOCS_O5S_TYPES_R1", "Accepts number formats such as {Name:0.00} and uses the native expression path")),
                 ("str", Tr("DOCS_O5S_TYPES_R2", "Rendered as text. Number formats are rejected")),
-                ("num / str", Tr("DOCS_O5S_TYPES_R3", "A tag that returns either type depending on the run is checked at runtime, and its expressions use V8"))
+                ("num / str", Tr("DOCS_O5S_TYPES_R3", "A tag that returns either type depending on the run is checked at runtime"))
             )
         ),
 

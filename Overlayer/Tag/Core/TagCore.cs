@@ -272,6 +272,7 @@ public class TagCore {
     internal Func<T> CreateReader<T>(object[] normalized = null) {
         if (IsStandIn || Member == null) return null;
         normalized ??= DefaultArgs;
+        if (Runtime.FixedCall.Bind(Member, normalized) is Func<T> direct) return direct;
         Expression call = Member switch {
             MethodInfo method => Expression.Call(null, method, normalized.Select((arg, i) => Expression.Constant(arg, _parameterTypes[i]))),
             PropertyInfo property => Expression.Property(null, property),

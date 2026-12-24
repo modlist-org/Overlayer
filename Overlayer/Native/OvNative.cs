@@ -2,112 +2,130 @@ using System.Runtime.InteropServices;
 
 namespace Overlayer.Native;
 
+/// <summary>Finds and loads the native library. Without it every caller uses its managed path.</summary>
 internal static class OvNative {
+    internal const string LibraryName = "overlayernative";
+
+    // Raised with every incompatible change of the C interface, together with abi_version in root.zig.
+    private const uint AbiVersion = 1;
+
+    private static readonly bool IsWindows = Path.DirectorySeparatorChar == '\\';
+    private static readonly bool IsMac = !IsWindows && File.Exists("/System/Library/CoreServices/SystemVersion.plist");
+
+#if NET6_0_OR_GREATER
+    private static IntPtr library;
+#endif
+
+    // After the fields TryLoad reads.
     private static readonly bool available = TryLoad();
 
     public static bool IsAvailable => available;
 
+    /// <summary>Why the library is not in use, or null when it is.</summary>
+    public static string UnavailableReason { get; private set; }
+
+    public static string LoadedPath { get; private set; }
+
     private static bool TryLoad() {
+        string reason = "library not found";
         try {
             foreach (string path in CandidatePaths()) {
                 try {
-                    if (string.IsNullOrEmpty(path) || !File.Exists(path)) {
+                    if (!File.Exists(path)) {
                         continue;
                     }
-                    if (Preload(path)) {
-                        return true;
+                    if (!Load(path)) {
+                        reason = $"{path} could not be loaded";
+                        continue;
                     }
-                } catch {
+                    uint version = ov_abi_version();
+                    if (version != AbiVersion) {
+                        reason = $"{path} has interface version {version}, {AbiVersion} is required";
+                        break;
+                    }
+                    LoadedPath = path;
+                    return true;
+                } catch (Exception e) {
+                    reason = $"{path}: {e.Message}";
                 }
             }
-        } catch {
+        } catch (Exception e) {
+            reason = e.Message;
         }
+        UnavailableReason = reason;
         return false;
     }
 
+    // Only places the user or the installation controls; the working directory is not one of them.
     private static IEnumerable<string> CandidatePaths() {
-        var paths = new List<string>();
-        void Add(string path) {
-            try {
-                if (!string.IsNullOrEmpty(path) && !paths.Contains(path)) {
-                    paths.Add(path);
-                }
-            } catch {
-            }
+        string explicitPath = Environment.GetEnvironmentVariable("OVERLAYER_NATIVE_PATH");
+        if (!string.IsNullOrEmpty(explicitPath)) {
+            yield return Path.GetFullPath(explicitPath);
         }
 
+        // Mono resolves an import by the file name of a loaded library, so the 32-bit one cannot have a name of its own.
+        string file = IsWindows ? LibraryName + ".dll" : "lib" + LibraryName + (IsMac ? ".dylib" : ".so");
+        if (IsWindows && IntPtr.Size == 4) {
+            file = Path.Combine("x86", file);
+        }
+        string directory = null;
         try {
-            Add(Environment.GetEnvironmentVariable("OVERLAYER_NATIVE_PATH"));
+            directory = Path.GetDirectoryName(typeof(OvNative).Assembly.Location);
         } catch {
         }
-
-        try {
-            string dir = Environment.GetEnvironmentVariable("OVERLAYER_NATIVE_DIR");
-            if (!string.IsNullOrEmpty(dir)) {
-                Add(Path.Combine(dir, FileName()));
-            }
-        } catch {
+        if (string.IsNullOrEmpty(directory)) {
+            directory = AppDomain.CurrentDomain.BaseDirectory;
         }
-
-        string self = null;
-        try {
-            self = typeof(OvNative).Assembly.Location;
-        } catch {
+        if (string.IsNullOrEmpty(directory)) {
+            yield break;
         }
-        if (!string.IsNullOrEmpty(self)) {
-            string selfDir = null;
-            try {
-                selfDir = Path.GetDirectoryName(self);
-            } catch {
-            }
-            if (!string.IsNullOrEmpty(selfDir)) {
-                Add(Path.Combine(selfDir, FileName()));
-                try {
-                    string parent = Path.GetDirectoryName(selfDir);
-                    if (!string.IsNullOrEmpty(parent)) {
-                        Add(Path.Combine(parent, "UserLibs", FileName()));
-                    }
-                } catch {
-                }
-            }
+        yield return Path.Combine(directory, file);
+        yield return Path.Combine(directory, "UserLibs", file);
+        string parent = Path.GetDirectoryName(directory.TrimEnd('/', '\\'));
+        if (!string.IsNullOrEmpty(parent)) {
+            yield return Path.Combine(parent, "UserLibs", file);
         }
-
-        try {
-            string cwd = Directory.GetCurrentDirectory();
-            if (!string.IsNullOrEmpty(cwd)) {
-                Add(Path.Combine(cwd, "UserLibs", FileName()));
-                Add(Path.Combine(cwd, "native", "zig-out", "lib", FileName()));
-                Add(Path.Combine(cwd, "..", "native", "zig-out", "lib", FileName()));
-                Add(Path.Combine(cwd, "..", "..", "native", "zig-out", "lib", FileName()));
-            }
-        } catch {
-        }
-
-        try {
-            string baseDir = AppDomain.CurrentDomain.BaseDirectory;
-            if (!string.IsNullOrEmpty(baseDir)) {
-                Add(Path.Combine(baseDir, "UserLibs", FileName()));
-                Add(Path.Combine(baseDir, "native", "zig-out", "lib", FileName()));
-                Add(Path.Combine(baseDir, "..", "..", "..", "..", "native", "zig-out", "lib", FileName()));
-            }
-        } catch {
-        }
-
-        return paths;
     }
 
-    private static string FileName() {
-        try {
-            if (Path.DirectorySeparatorChar == '\\') {
-                return "OverlayerNative.win.dll";
-            }
-            if (File.Exists("/System/Library/CoreServices/SystemVersion.plist")) {
-                return "OverlayerNative.mac.dylib";
-            }
-        } catch {
+#if NET6_0_OR_GREATER
+    private static bool Load(string path) {
+        if (!NativeLibrary.TryLoad(path, out library)) {
+            return false;
         }
-        return "OverlayerNative.linux.so";
+        NativeLibrary.SetDllImportResolver(typeof(OvNative).Assembly,
+            (name, _, _) => name == LibraryName ? library : IntPtr.Zero);
+        return true;
+    }
+#else
+    private static bool Load(string path) {
+        const int now = 2;
+        if (IsWindows) {
+            return LoadLibraryW(path) != IntPtr.Zero;
+        }
+        if (IsMac) {
+            return DlopenMac(path, now | 8) != IntPtr.Zero;
+        }
+        try {
+            return DlopenLinux(path, now | 0x100) != IntPtr.Zero;
+        } catch (DllNotFoundException) {
+            // glibc 2.34 moved dlopen; a distribution may no longer ship the old library.
+            return DlopenLinuxLibc(path, now | 0x100) != IntPtr.Zero;
+        }
     }
 
-    private static bool Preload(string fullPath) => O5Native.Preload(fullPath, "overlayernative");
+    [DllImport("libdl.so.2", EntryPoint = "dlopen", CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
+    private static extern IntPtr DlopenLinux(string fileName, int flags);
+
+    [DllImport("libc.so.6", EntryPoint = "dlopen", CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
+    private static extern IntPtr DlopenLinuxLibc(string fileName, int flags);
+
+    [DllImport("/usr/lib/libSystem.B.dylib", EntryPoint = "dlopen", CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
+    private static extern IntPtr DlopenMac(string fileName, int flags);
+
+    [DllImport("kernel32", EntryPoint = "LoadLibraryW", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern IntPtr LoadLibraryW(string fileName);
+#endif
+
+    [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
+    private static extern uint ov_abi_version();
 }

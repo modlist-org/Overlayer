@@ -85,12 +85,12 @@ internal static partial class DocsContent {
             Tr("DOCS_TAG_MATH_SUMMARY", "Native expression fast path, constant folding, V8 JavaScript fallback, and text-local tag registration"),
             new DocParagraph(Tr(
                 "DOCS_TAG_MATH_P1",
-                "Pure numeric expressions inside {...} are compiled through the native OvJsExpr / O5Expr fast path with compile-time constant folding. Expressions that reference non-numeric tags, return strings or markup (such as ternaries), or use return blocks automatically fall back to the ClearScript V8 JavaScript engine"
+                "Expressions inside {...} that consist of numbers, strings, tags, operators, ternaries, and Math functions are evaluated by the native engine, and constant expressions are computed only once. Functions, loops, return blocks, and tags written in JavaScript run in the ClearScript V8 JavaScript engine. Both give the same result"
             )),
             new DocCallout(
                 DocCalloutKind.Info,
                 Tr("DOCS_TAG_MATH_T_CALLOUT_TITLE", "Variable 't' is Graph-only"),
-                Tr("DOCS_TAG_MATH_T_CALLOUT_TEXT", "The elapsed-time variable 't' (Time.realtimeSinceStartup) is live only inside the Graph component (GraphExpressionEngine). In TextEngine templates, 't' evaluates to 0 natively and undefined in V8; use TimeSinceStart instead")
+                Tr("DOCS_TAG_MATH_T_CALLOUT_TEXT", "The elapsed-time variable 't' (Time.realtimeSinceStartup) exists only inside the Graph component (GraphExpressionEngine). A TextEngine template that uses 't' renders an empty string; use TimeSinceStart instead")
             ),
             new DocBadges(
                 Tr("DOCS_TAG_MATH_BADGES_TITLE", "ExprCore Built-in Math Functions & Constants"),

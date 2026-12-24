@@ -1,9 +1,6 @@
-using System.Runtime.InteropServices;
+namespace Overlayer.TextEngine.Parse;
 
-namespace Overlayer.Native;
-
-[StructLayout(LayoutKind.Sequential)]
-internal struct OvTagSpan {
+internal struct TagSpan {
     public uint RawStart;
     public uint RawLen;
     public uint ExprStart;
@@ -12,34 +9,10 @@ internal struct OvTagSpan {
     public uint FmtLen;
 }
 
-internal static unsafe class OvTagScanner {
-    private const string LibName = "overlayernative";
-    private static bool scannerAvailable = true;
-
-    public static bool IsSupported => OvNative.IsAvailable && scannerAvailable;
-
-    public static int Scan(string input, Span<OvTagSpan> buffer) {
-        if (string.IsNullOrEmpty(input)) {
-            return 0;
-        }
-
-        if (IsSupported) {
-            try {
-                fixed (char* p = input)
-                fixed (OvTagSpan* outPtr = buffer) {
-                    return (int)ov_tag_scan(p, (nuint)input.Length, outPtr, (nuint)buffer.Length);
-                }
-            } catch (EntryPointNotFoundException) {
-                scannerAvailable = false;
-            } catch (DllNotFoundException) {
-                scannerAvailable = false;
-            }
-        }
-
-        return ScanManaged(input, buffer);
-    }
-
-    public static int ScanManaged(string input, Span<OvTagSpan> buffer) {
+/// <summary>Finds the <c>{expression:format}</c> placeholders of a text.</summary>
+internal static class TagScanner {
+    /// <summary>Returns how many there are; only those that fit are written.</summary>
+    public static int Scan(string input, Span<TagSpan> buffer) {
         if (string.IsNullOrEmpty(input)) {
             return 0;
         }
@@ -148,7 +121,7 @@ internal static unsafe class OvTagScanner {
                 }
 
                 if (count < buffer.Length) {
-                    buffer[count] = new OvTagSpan {
+                    buffer[count] = new TagSpan {
                         RawStart = (uint)tagStart,
                         RawLen = (uint)rawLen,
                         ExprStart = (uint)exprStart,
@@ -186,7 +159,4 @@ internal static unsafe class OvTagScanner {
         }
         return len;
     }
-
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-    private static extern nuint ov_tag_scan(char* src, nuint len, OvTagSpan* outTags, nuint maxTags);
 }

@@ -1,4 +1,5 @@
 using O5Script;
+using Overlayer.Native;
 using Overlayer.O5S;
 using Overlayer.Overlay;
 using Overlayer.Tag.Compile;
@@ -10,6 +11,11 @@ namespace Overlayer.Tests;
 
 public sealed class O5ScriptFactAttribute : FactAttribute {
     public O5ScriptFactAttribute() => Skip = O5ScriptEngine.IsAvailable ? null : "O5Script has no native library for this OS";
+
+    public bool NeedsOverlayerNative {
+        get => false;
+        set => Skip ??= value ? NativeLib.SkipReason : null;
+    }
 }
 
 [Collection("ExprCore.TagLookupProvider")]
@@ -193,7 +199,7 @@ public sealed class O5ScriptHostTests : IDisposable {
         Assert.False(Compiler.Compile(tags["S"], new ParsedTag("{S:0.00}", "S", "0.00", 0, 8)).IsValid);
     }
 
-    [NativeFact]
+    [O5ScriptFact(NeedsOverlayerNative = true)]
     public void NumericTags_StayOnTheNativePaths() {
         Load("tag N => #Bpm / 2;");
         var compiled = ExprCore.CompilePlaceholder(new ParsedTag("{N + 10}", "N + 10", (string)null, 0, 8));
@@ -311,7 +317,7 @@ public sealed class O5ScriptHostTests : IDisposable {
         Load("tag Bad => { let a = [1]; a[#Bpm] } tag Uses => #Bad + 1;");
         Assert.Null(Value("Uses"));
         Assert.Contains("'Bad'", Assert.Single(warnings));
-        Assert.Equal(0.0, ExprCore.CreateGetter(tags["Bad"])());
+        if (OvNative.IsAvailable) Assert.Equal("1", ExprCore.Compile("Bad + 1")());
     }
 
     [O5ScriptFact]

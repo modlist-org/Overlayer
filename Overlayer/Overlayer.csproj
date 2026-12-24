@@ -363,25 +363,13 @@
 			<O5ScriptLib Include="@(O5ScriptNativeLib)" />
 		</ItemGroup>
 		<Copy SourceFiles="@(O5ScriptLib)" DestinationFolder="$(TargetGamePath)/UserLibs" SkipUnchangedFiles="true" />
+		<!-- Built by native/build.sh and laid out as in UserLibs. Without it expressions run in V8. -->
 		<ItemGroup>
-			<O5NativeLib Include="$(MSBuildProjectDirectory)/../../O5Kit/native/zig-out/lib/O5KitNative.*" />
-			<OvNativeLib Include="$(MSBuildProjectDirectory)/../native/zig-out/lib/OverlayerNative.*" />
-			<NativeAlias Include="@(O5NativeLib)">
-				<Alias Condition="'%(Extension)' == '.dll'">o5native.dll</Alias>
-				<Alias Condition="'%(Extension)' == '.dylib'">libo5native.dylib</Alias>
-				<Alias Condition="'%(Extension)' == '.so'">libo5native.so</Alias>
-			</NativeAlias>
-			<NativeAlias Include="@(OvNativeLib)">
-				<Alias Condition="'%(Extension)' == '.dll'">overlayernative.dll</Alias>
-				<Alias Condition="'%(Extension)' == '.dylib'">liboverlayernative.dylib</Alias>
-				<Alias Condition="'%(Extension)' == '.so'">liboverlayernative.so</Alias>
-			</NativeAlias>
-			<NativeAlias Remove="@(NativeAlias)" Condition="'%(NativeAlias.Alias)' == ''" />
+			<OvNativeLib Include="$(MSBuildProjectDirectory)/../native/zig-out/dist/**/*.*" />
 		</ItemGroup>
-		<Copy SourceFiles="@(O5NativeLib)" DestinationFolder="$(TargetGamePath)/UserLibs" SkipUnchangedFiles="true" Condition="'@(O5NativeLib)' != ''" />
-		<Copy SourceFiles="@(OvNativeLib)" DestinationFolder="$(TargetGamePath)/UserLibs" SkipUnchangedFiles="true" Condition="'@(OvNativeLib)' != ''" />
-		<Copy SourceFiles="@(NativeAlias)" DestinationFiles="@(NativeAlias->'$(TargetDir)%(Alias)')" SkipUnchangedFiles="true" />
-		<Copy SourceFiles="@(NativeAlias)" DestinationFiles="@(NativeAlias->'$(TargetGamePath)/UserLibs/%(Alias)')" SkipUnchangedFiles="true" />
+		<Warning Condition="'@(OvNativeLib)' == ''" Text="overlayernative not found (build it with native/build.sh); this build runs every expression in V8" />
+		<Copy SourceFiles="@(OvNativeLib)" DestinationFiles="@(OvNativeLib->'$(TargetDir)%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
+		<Copy SourceFiles="@(OvNativeLib)" DestinationFiles="@(OvNativeLib->'$(TargetGamePath)/UserLibs/%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
 		<!-- netstandard facade for old Mono games that don't ship one (Unity .NET 4.x profile). Same-identity loads unify where the game already has it. -->
 		<Copy SourceFiles="$(GamePath)/$(GameData)/Managed/netstandard.dll" DestinationFolder="$(TargetGamePath)/UserLibs" SkipUnchangedFiles="true" Condition="!$(Configuration.Contains('IL2CPP')) And Exists('$(GamePath)/$(GameData)/Managed/netstandard.dll')" />
 		<Copy SourceFiles="$(MSBuildProjectDirectory)/../tool/lib/netstandard.dll" DestinationFolder="$(TargetGamePath)/UserLibs" SkipUnchangedFiles="true" Condition="!$(Configuration.Contains('IL2CPP')) And !Exists('$(GamePath)/$(GameData)/Managed/netstandard.dll') And Exists('$(MSBuildProjectDirectory)/../tool/lib/netstandard.dll')" />
@@ -427,9 +415,12 @@
 		<MakeDir Directories="$(BuildOutputDir)\UserLibs" />
 		<Copy SourceFiles="@(O5KitDll)" DestinationFolder="$(BuildOutputDir)\UserLibs" SkipUnchangedFiles="true" />
 		<Copy SourceFiles="@(O5ScriptLib)" DestinationFolder="$(BuildOutputDir)\UserLibs" SkipUnchangedFiles="true" />
-		<Copy SourceFiles="@(O5NativeLib)" DestinationFolder="$(BuildOutputDir)\UserLibs" SkipUnchangedFiles="true" Condition="'@(O5NativeLib)' != ''" />
-		<Copy SourceFiles="@(OvNativeLib)" DestinationFolder="$(BuildOutputDir)\UserLibs" SkipUnchangedFiles="true" Condition="'@(OvNativeLib)' != ''" />
-		<Copy SourceFiles="@(NativeAlias)" DestinationFiles="@(NativeAlias->'$(BuildOutputDir)/UserLibs/%(Alias)')" SkipUnchangedFiles="true" />
+		<!-- Names of earlier builds. -->
+		<ItemGroup>
+			<StaleNative Include="$(BuildOutputDir)\UserLibs\*o5native.*;$(BuildOutputDir)\UserLibs\O5KitNative.*;$(BuildOutputDir)\UserLibs\OverlayerNative.*.*" />
+		</ItemGroup>
+		<Delete Files="@(StaleNative)" />
+		<Copy SourceFiles="@(OvNativeLib)" DestinationFiles="@(OvNativeLib->'$(BuildOutputDir)\UserLibs\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
 		<!-- Always stage universal netstandard 2.0 facades from tool/lib for portable builds (never Unity 6's netstandard 2.1 facade). -->
 		<Copy SourceFiles="$(MSBuildProjectDirectory)/../tool/lib/netstandard.dll" DestinationFolder="$(BuildOutputDir)\UserLibs" SkipUnchangedFiles="true" Condition="!$(Configuration.Contains('IL2CPP')) And Exists('$(MSBuildProjectDirectory)/../tool/lib/netstandard.dll')" />
 		<Copy SourceFiles="$(GamePath)/$(GameData)/Managed/netstandard.dll" DestinationFolder="$(BuildOutputDir)\UserLibs" SkipUnchangedFiles="true" Condition="!$(Configuration.Contains('IL2CPP')) And !Exists('$(MSBuildProjectDirectory)/../tool/lib/netstandard.dll') And Exists('$(GamePath)/$(GameData)/Managed/netstandard.dll')" />

@@ -13,15 +13,11 @@
   - `System.Text.RegularExpressions.dll`
   - `System.Threading.dll`
 - [ ] Release note: KeyViewer is built in, so `Overlayer.Module.KeyViewer.dll` can be deleted (module 1.0.1 does not load on 5.10.0)
-- [ ] Test on Windows, an old Unity (2020.3) game, and an IL2CPP game
+- [ ] Test on Windows, an old Unity (2020.3) game, and an IL2CPP game; `overlayernative` must load there and on macOS (the log says so when it does not). `native.yml` tests it on real Windows and macOS runners
 
 ## Fixes
 
 - [ ] Letter spacing is randomly dropped between some characters with the bundled fonts: Unity leaves `featureLookupFlags` uninitialized in the dynamic font's kerning pairs, so TMP may read "ignore spacing". Clear the flags after the pairs load
-
-## Small optimizations
-
-- [ ] Non-string Fx: do not compile the text template, since evaluation never uses it
 
 ## Low priority
 
@@ -29,6 +25,4 @@
 
 ## Much later
 
-- [ ] Zig native: build in `release.yml`, pass all tests with it enabled (47 are skipped without it), test loading on each OS
-- [ ] Evaluate bool Fx natively (needs Zig native)
 - [ ] v6 concept idea (may be dropped): a creative tool over the game instead of a web-like settings window. HUD editor first, thin edge panels, dense rows, live values next to tags

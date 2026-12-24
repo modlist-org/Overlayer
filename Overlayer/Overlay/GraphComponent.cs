@@ -15,7 +15,6 @@ using MelonLoader;
 public sealed class OvGraphComponent : MaskableGraphic {
     static OvGraphComponent() {
         GraphExpressionEngine.DefaultTagLookup ??= Overlayer.Tag.Core.TagManager.TryGet;
-        GraphExpressionEngine.DefaultTagTouch ??= Overlayer.Patch.Lazy.LazyPatchController.Touch;
         GraphExpressionEngine.DefaultV8Evaluator ??= code => MainCore.V8?.Engine?.Evaluate(code) as ScriptObject;
     }
 

@@ -178,16 +178,7 @@ public class V8Manager : IRuntimeService {
         engine.AddHostObject(JSTagRegistrationHost.HostBindingName,
             (Action<string, object, object, string>)new JSTagRegistrationHost(_scriptLoader, "Fx").RegisterTag);
         engine.Execute(JSTagRegistrationHost.BindingScript);
-        engine.Execute(@"
-            globalThis.Tag = (() => {
-                const accessors = Object.create(null);
-                return new Proxy({}, {
-                    get: function(target, prop) {
-                        return accessors[prop] ??= function(...args) { return TagAccessHelper.Get(prop, ...args); };
-                    }
-                });
-            })();
-        ");
+        engine.Execute(TagAccessHelper.ProxyScript);
     }
 
     public FxStore Store { get; } = new();

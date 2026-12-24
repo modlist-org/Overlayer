@@ -9,7 +9,7 @@
 #   1. Validate the tag and check that the code version matches it
 #   2. Check out O5Kit and O5Script (sibling ProjectReferences, not submodules) + stage
 #      the checked-in O5Dev reference DLLs (tool/build-refs/{mono,il2cpp}/)
-#   3. Run the unit tests, then build Release_ML (Mono) and Release_ML_IL2CPP (IL2CPP)
+#   3. Build overlayernative (Zig) for every platform, run the unit tests, then build Release_ML (Mono) and Release_ML_IL2CPP (IL2CPP)
 #   4. Assemble Overlayer_ML_{win,linux,mac}.zip and Overlayer_ML_IL2CPP_{win,linux,mac}.zip
 #   5. Upload all 6 zips to the published release (prerelease flag from the release is preserved)
 #
@@ -97,8 +97,26 @@ jobs:
         with:
           dotnet-version: '10.0.x'
 
+      - name: Setup Zig
+        env:
+          ZIG_VERSION: 0.17.1
+          ZIG_SHA256: 3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
+        run: |
+          curl -fsSL --retry 5 --retry-all-errors -o /tmp/zig.tar.xz \
+            "https://ziglang.org/download/$ZIG_VERSION/zig-x86_64-linux-$ZIG_VERSION.tar.xz"
+          echo "$ZIG_SHA256  /tmp/zig.tar.xz" | sha256sum -c -
+          mkdir -p /tmp/zig && tar -xJf /tmp/zig.tar.xz -C /tmp/zig --strip-components=1
+          echo /tmp/zig >> "$GITHUB_PATH"
+
+      - name: Test and build overlayernative (all platforms)
+        run: |
+          (cd native && zig build test && zig build test --release=fast)
+          ./native/build.sh
+
       - name: Run unit tests
-        # Needs the sibling O5Kit and O5Script checkouts. Native-only tests are skipped: CI does not build the zig libs.
+        # Needs the sibling O5Kit and O5Script checkouts, and overlayernative from the step above.
+        env:
+          OVERLAYER_REQUIRE_NATIVE: 1
         run: ./test.sh --nologo
 
       - name: Restore O5Dev reference DLLs (Mono + IL2CPP)

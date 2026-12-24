@@ -1,0 +1,76 @@
+# Runs the native library and the C# tests that use it on real Windows and macOS machines.
+# release.yml builds every platform's library on Linux, where only the Linux one can be run.
+name: Native
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'native/**'
+      - 'Overlayer/Native/**'
+      - 'Overlayer/Tag/Runtime/**'
+      - '.github/workflows/native.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            zig: zig-x86_64-windows-0.17.1.zip
+            sha256: b03f477a1943673e02aca0f570e8030dffd536ce1f45cbc4d3326ec31159562e
+          - os: macos-latest
+            zig: zig-aarch64-macos-0.17.1.tar.xz
+            sha256: 75f1bc7a1e9852f17ec9a0c1895f767c4ec56d46bc8a834920eece1d0359dd8d
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/checkout@v4
+        with:
+          repository: modlist-org/O5Kit
+          path: O5Kit-tmp
+          submodules: recursive
+
+      - uses: actions/checkout@v4
+        with:
+          repository: modlist-org/O5Script
+          path: O5Script-tmp
+
+      - name: Move O5Kit and O5Script next to checkout
+        run: |
+          mv O5Kit-tmp ../O5Kit
+          mv O5Script-tmp ../O5Script
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Setup Zig
+        run: |
+          mkdir ../zig && cd ../zig
+          curl -fsSL --retry 5 --retry-all-errors -O "https://ziglang.org/download/0.17.1/${{ matrix.zig }}"
+          echo "${{ matrix.sha256 }}  ${{ matrix.zig }}" | shasum -a 256 -c -
+          case "${{ matrix.zig }}" in
+            *.zip) unzip -q "${{ matrix.zig }}" ;;
+            *) tar -xJf "${{ matrix.zig }}" ;;
+          esac
+          cd zig-*/
+          if command -v cygpath >/dev/null; then cygpath -w "$PWD"; else pwd; fi >> "$GITHUB_PATH"
+
+      - name: Test and build the native library
+        run: |
+          (cd native && zig build test)
+          ./native/build.sh
+
+      - name: Run unit tests
+        env:
+          OVERLAYER_REQUIRE_NATIVE: 1
+        run: ./test.sh --nologo

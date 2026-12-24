@@ -120,6 +120,11 @@ public sealed class OverlayerRuntime {
         SetModEnabled(Config.Data.Active, false);
 
         Logger.Msg("Hello");
+        if (Native.OvNative.IsAvailable) {
+            Logger.Msg($"[OvNative] Loaded {Native.OvNative.LoadedPath}");
+        } else {
+            Logger.Wrn($"[OvNative] Not in use, expressions run in V8: {Native.OvNative.UnavailableReason}");
+        }
 
         ModuleService.DiscoverAndRegisterModules();
         ModuleService.InitializeAllModules();

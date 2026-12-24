@@ -14,6 +14,15 @@ $Root = $PSScriptRoot
 if (-not (Test-Path (Join-Path $Root 'Directory.Build.props')) -and -not (Test-Path (Join-Path $Root 'Overlayer/Directory.Build.props'))) {
     Write-Error 'Directory.Build.props not found (checked root and Overlayer/). Copy Directory.Build.example.props to Directory.Build.props first.'
 }
+if (Get-Command zig -ErrorAction SilentlyContinue) {
+    Push-Location (Join-Path $Root 'native')
+    try {
+        zig build dist --release=fast
+        if ($LASTEXITCODE -ne 0) { throw 'zig build failed' }
+    } finally {
+        Pop-Location
+    }
+}
 $Proj = Join-Path $Root 'Overlayer/Overlayer.csproj'
 if ($Configuration -eq 'all') {
     dotnet build $Proj -c Release_ML @BuildArgs

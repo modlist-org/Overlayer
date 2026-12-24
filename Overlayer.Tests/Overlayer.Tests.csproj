@@ -50,6 +50,12 @@
     <Compile Include="..\Overlayer\Tag\Diagnostic\DiagnosticId.cs" />
     <Compile Include="..\Overlayer\Tag\Runtime\CompiledPlaceholder.cs" />
     <Compile Include="..\Overlayer\Tag\Runtime\TagCache.cs" />
+    <Compile Include="..\Overlayer\Tag\Runtime\FixedCall.cs" />
+    <Compile Include="..\Overlayer\Tag\Runtime\NumberText.cs" />
+    <Compile Include="..\Overlayer\TagImpl\DecayingCounter.cs" />
+    <Compile Include="..\Overlayer\Tag\Runtime\TagExpression.cs" />
+    <Compile Include="..\Overlayer\Tag\Runtime\TagReader.cs" />
+    <Compile Include="..\Overlayer\Native\OvExpr.cs" />
     <Compile Include="..\Overlayer\Tag\Core\LocalTagScope.cs" />
     <Compile Include="..\Overlayer\Tag\Runtime\JsBinding.cs" />
     <Compile Include="..\Overlayer\Tag\Runtime\JsBatch.cs" />
@@ -63,6 +69,7 @@
     <Compile Include="..\Overlayer\Patch\Safe\SafePatch.cs" />
     <Compile Include="..\Overlayer\TextEngine\Parse\ParsedTag.cs" />
     <Compile Include="..\Overlayer\TextEngine\Parse\Parser.cs" />
+    <Compile Include="..\Overlayer\TextEngine\Parse\TagScanner.cs" />
     <Compile Include="..\Overlayer\TextEngine\Core\TextEngineCore.cs" />
     <Compile Include="..\Overlayer\TextEngine\Runtime\CompiledSegment.cs" />
     <Compile Include="..\Overlayer\TextEngine\Runtime\CompiledTextSnapshot.cs" />
@@ -92,16 +99,7 @@
     <Compile Include="..\Overlayer\KeyViewer\KvCountStore.cs" />
     <Compile Include="..\Overlayer\KeyViewer\KvCountTags.cs" />
     <Compile Include="..\Overlayer\V8\TagAccessHelper.cs" />
-    <Compile Include="..\Overlayer\Native\O5Native.cs" />
-    <Compile Include="..\Overlayer\Native\O5Expr.cs" />
-    <Compile Include="..\Overlayer\Native\NativeExpression.cs" />
-    <Compile Include="..\Overlayer\Native\OvJsExpr.cs" />
-    <Compile Include="..\Overlayer\Native\O5Fmt.cs" />
-    <Compile Include="..\Overlayer\Native\O5Ring.cs" />
     <Compile Include="..\Overlayer\Native\OvNative.cs" />
-    <Compile Include="..\Overlayer\Native\OvTagScanner.cs" />
-    <Compile Include="..\Overlayer\Native\OvTextRenderer.cs" />
-    <Compile Include="..\Overlayer\Native\OvCompositor.cs" />
     <Compile Include="..\Overlayer\Native\OvVertexBuilder.cs" />
     <Compile Include="..\Overlayer\Native\OvRawInput.cs" />
     <Compile Include="..\Overlayer\Native\Polyfills.cs" />
@@ -117,6 +115,11 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\O5Script\src\O5Script\O5Script.csproj" />
+  </ItemGroup>
+
+  <!-- Built by native/build.sh. Without it the native-only tests are skipped. -->
+  <ItemGroup>
+    <None Include="..\native\zig-out\dist\**\*.*" LinkBase="." CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

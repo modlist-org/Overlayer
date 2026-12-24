@@ -4,10 +4,11 @@ using Xunit;
 namespace Overlayer.Tests;
 
 internal static class NativeLib {
-    // Runs when either lib is present, so a half-installed native build still fails loudly.
-    public static readonly string SkipReason = O5Native.IsAvailable || OvNative.IsAvailable
-        ? null
-        : "Zig native libs are not built";
+    // OVERLAYER_REQUIRE_NATIVE turns a library that does not load into failures instead of skipped tests.
+    public static readonly string SkipReason =
+        OvNative.IsAvailable || Environment.GetEnvironmentVariable("OVERLAYER_REQUIRE_NATIVE") == "1"
+            ? null
+            : "No native library: " + OvNative.UnavailableReason;
 }
 
 public sealed class NativeFactAttribute : FactAttribute {

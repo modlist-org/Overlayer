@@ -18,25 +18,25 @@ public static class FxConverters {
         _defaultsRegistered = true;
 
         // "[x, y]" — each component is a numeric expression
-        FxValue<Vector2>.RegisterConverter(ParseVector2);
+        FxValue<Vector2>.RegisterConverter(ParseVector2, ReadVector2);
 
         // "[x, y, z]"
-        FxValue<Vector3>.RegisterConverter(ParseVector3);
+        FxValue<Vector3>.RegisterConverter(ParseVector3, ReadVector3);
 
         // "[x, y, z, w]"
-        FxValue<Vector4>.RegisterConverter(ParseVector4);
+        FxValue<Vector4>.RegisterConverter(ParseVector4, ReadVector4);
 
         // "[x, y, width, height]"
-        FxValue<Rect>.RegisterConverter(ParseRect);
+        FxValue<Rect>.RegisterConverter(ParseRect, ReadRect);
 
         // "[x, y, z, w]" || "[x, y, z]" (euler)
-        FxValue<Quaternion>.RegisterConverter(ParseQuaternion);
+        FxValue<Quaternion>.RegisterConverter(ParseQuaternion, ReadQuaternion);
 
         // "[r, g, b, a]"
-        FxValue<Color>.RegisterConverter(ParseColor);
+        FxValue<Color>.RegisterConverter(ParseColor, ReadColor);
 
         // "[r1,g1,b1,a1,...]" (16) || "[r,g,b,a]"
-        FxValue<GradientColor>.RegisterConverter(ParseGradientColor);
+        FxValue<GradientColor>.RegisterConverter(ParseGradientColor, ReadGradientColor);
 
         FxValue<Vector2>.RegisterRawReader(ReadVector2);
         FxValue<Vector3>.RegisterRawReader(ReadVector3);
@@ -65,55 +65,73 @@ public static class FxConverters {
     // position can also set the size without running its JS a second time.
     [ThreadStatic] internal static Vector2? Vector2Overflow;
 
+    private static bool ReadVector2(ReadOnlySpan<float> a, out Vector2 value) {
+        Vector2Overflow = a.Length >= 4 ? new Vector2(a[2], a[3]) : null;
+        value = a.Length >= 2 ? new Vector2(a[0], a[1]) : default;
+        return a.Length >= 2;
+    }
+
     public static Vector2 ParseVector2(string raw) {
         Vector2Overflow = null;
-        if (TryJsArray(raw, out var a) && a.Length >= 2) {
-            if (a.Length >= 4) {
-                Vector2Overflow = new Vector2(a[2], a[3]);
-            }
-            return new Vector2(a[0], a[1]);
+        if (TryJsArray(raw, out var a) && ReadVector2(a, out var value)) {
+            return value;
         }
 
         var p = SplitComponents(raw, 2);
         return new Vector2(Eval(p[0]), Eval(p[1]));
     }
 
+    private static bool ReadVector3(ReadOnlySpan<float> a, out Vector3 value) {
+        value = a.Length >= 3 ? new Vector3(a[0], a[1], a[2]) : default;
+        return a.Length >= 3;
+    }
+
     public static Vector3 ParseVector3(string raw) {
-        if (TryJsArray(raw, out var a) && a.Length >= 3) {
-            return new Vector3(a[0], a[1], a[2]);
+        if (TryJsArray(raw, out var a) && ReadVector3(a, out var value)) {
+            return value;
         }
 
         var p = SplitComponents(raw, 3);
         return new Vector3(Eval(p[0]), Eval(p[1]), Eval(p[2]));
     }
 
+    private static bool ReadVector4(ReadOnlySpan<float> a, out Vector4 value) {
+        value = a.Length >= 4 ? new Vector4(a[0], a[1], a[2], a[3]) : default;
+        return a.Length >= 4;
+    }
+
     public static Vector4 ParseVector4(string raw) {
-        if (TryJsArray(raw, out var a) && a.Length >= 4) {
-            return new Vector4(a[0], a[1], a[2], a[3]);
+        if (TryJsArray(raw, out var a) && ReadVector4(a, out var value)) {
+            return value;
         }
 
         var p = SplitComponents(raw, 4);
         return new Vector4(Eval(p[0]), Eval(p[1]), Eval(p[2]), Eval(p[3]));
     }
 
+    private static bool ReadRect(ReadOnlySpan<float> a, out Rect value) {
+        value = a.Length >= 4 ? new Rect(a[0], a[1], a[2], a[3]) : default;
+        return a.Length >= 4;
+    }
+
     public static Rect ParseRect(string raw) {
-        if (TryJsArray(raw, out var a) && a.Length >= 4) {
-            return new Rect(a[0], a[1], a[2], a[3]);
+        if (TryJsArray(raw, out var a) && ReadRect(a, out var value)) {
+            return value;
         }
 
         var p = SplitComponents(raw, 4);
         return new Rect(Eval(p[0]), Eval(p[1]), Eval(p[2]), Eval(p[3]));
     }
 
-    public static Quaternion ParseQuaternion(string raw) {
-        if (TryJsArray(raw, out var a)) {
-            if (a.Length >= 4) {
-                return new Quaternion(a[0], a[1], a[2], a[3]);
-            }
+    private static bool ReadQuaternion(ReadOnlySpan<float> a, out Quaternion value) {
+        value = a.Length >= 4 ? new Quaternion(a[0], a[1], a[2], a[3])
+            : a.Length == 3 ? Quaternion.Euler(a[0], a[1], a[2]) : default;
+        return a.Length >= 3;
+    }
 
-            if (a.Length == 3) {
-                return Quaternion.Euler(a[0], a[1], a[2]);
-            }
+    public static Quaternion ParseQuaternion(string raw) {
+        if (TryJsArray(raw, out var a) && ReadQuaternion(a, out var value)) {
+            return value;
         }
 
         var p = SplitComponents(raw, 0);
@@ -125,9 +143,14 @@ public static class FxConverters {
         };
     }
 
+    private static bool ReadColor(ReadOnlySpan<float> a, out Color value) {
+        value = a.Length >= 3 ? new Color(a[0], a[1], a[2], a.Length >= 4 ? a[3] : 1.0f) : default;
+        return a.Length >= 3;
+    }
+
     public static Color ParseColor(string raw) {
-        if (TryJsArray(raw, out var a) && a.Length >= 3) {
-            return new Color(a[0], a[1], a[2], a.Length >= 4 ? a[3] : 1.0f);
+        if (TryJsArray(raw, out var a) && ReadColor(a, out var value)) {
+            return value;
         }
 
         var p = SplitComponents(raw, 0);
@@ -139,19 +162,19 @@ public static class FxConverters {
         return new Color(Eval(p[0]), Eval(p[1]), Eval(p[2]), alpha);
     }
 
-    public static GradientColor ParseGradientColor(string raw) {
-        if (TryJsArray(raw, out var a)) {
-            if (a.Length >= 16) {
-                return new GradientColor(
-                    new Color(a[0], a[1], a[2], a[3]),
-                    new Color(a[4], a[5], a[6], a[7]),
-                    new Color(a[8], a[9], a[10], a[11]),
-                    new Color(a[12], a[13], a[14], a[15]));
-            }
+    private static bool ReadGradientColor(ReadOnlySpan<float> a, out GradientColor value) {
+        value = a.Length >= 16 ? new GradientColor(
+                new Color(a[0], a[1], a[2], a[3]),
+                new Color(a[4], a[5], a[6], a[7]),
+                new Color(a[8], a[9], a[10], a[11]),
+                new Color(a[12], a[13], a[14], a[15]))
+            : a.Length >= 4 ? new GradientColor(new Color(a[0], a[1], a[2], a[3]), true) : default;
+        return a.Length >= 4;
+    }
 
-            if (a.Length >= 4) {
-                return new GradientColor(new Color(a[0], a[1], a[2], a[3]), true);
-            }
+    public static GradientColor ParseGradientColor(string raw) {
+        if (TryJsArray(raw, out var a) && ReadGradientColor(a, out var value)) {
+            return value;
         }
 
         var p = SplitComponents(raw, 0);
@@ -183,98 +206,27 @@ public static class FxConverters {
 
     #region Helpers
 
+    internal const int MaxComponents = 64;
+
     private static float Eval(string expr) => FxValue.EvaluateNumericComponent(expr);
 
-    // `[e0, e1, ...]` whose elements are all numeric JS compiles to native
-    // programs once per text instance; V8 would return the same numbers.
-    private sealed class NativeArray(Overlayer.Native.NativeExpression[] parts, string js = null) {
-        public readonly Overlayer.Native.NativeExpression[] Parts = parts;
-        /// <summary>What V8 runs when there are no native parts, or they fail.</summary>
-        public readonly string Js = js;
-    }
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<string, string> Scripts = new();
 
-    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<string, NativeArray> NativeArrays = new();
-    [ThreadStatic] private static float[] nativeValues;
-
-    private static NativeArray CompileNativeArray(string raw) {
-        var text = raw.Trim();
-        return new NativeArray(CompileParts(text), text.Length == 0 ? null : FxValue.SanitizeJsExpression(FxValue.WrapJsBlock(text)));
-    }
-
-    private static Overlayer.Native.NativeExpression[] CompileParts(string text) {
-        if (text.Length < 3 || text[0] != '[' || text[text.Length - 1] != ']') {
-            return null;
-        }
-
-        var pieces = new List<string>();
-        int depth = 0;
-        int start = 1;
-        for (int i = 1; i < text.Length - 1; i++) {
-            char c = text[i];
-            if (c == '(' || c == '[') {
-                depth++;
-            } else if (c == ')' || c == ']') {
-                depth--;
-            } else if (c == ',' && depth == 0) {
-                pieces.Add(text[start..i]);
-                start = i + 1;
-            }
-        }
-        pieces.Add(text[start..^1]);
-        // JS allows one trailing comma; holes and anything else go to V8.
-        if (pieces.Count > 1 && string.IsNullOrWhiteSpace(pieces[pieces.Count - 1])) {
-            pieces.RemoveAt(pieces.Count - 1);
-        }
-        if (depth != 0 || pieces.Count > 64) {
-            return null;
-        }
-
-        var parts = new Overlayer.Native.NativeExpression[pieces.Count];
-        for (int i = 0; i < parts.Length; i++) {
-            nint handle = Overlayer.Native.OvJsExpr.Compile(pieces[i].Trim());
-            if (handle == 0) {
-                return null;
-            }
-            parts[i] = new Overlayer.Native.NativeExpression(handle, js: true);
-        }
-        return parts;
-    }
-
-    // The values are overwritten by the next call on this thread.
-    private static bool TryJsArray(string raw, out ReadOnlySpan<float> values) {
-        values = default;
-        if (string.IsNullOrEmpty(raw)) {
+    // FxValue tries the native engine first; this is V8.
+    private static bool TryJsArray(string raw, out float[] values) {
+        values = null;
+        if (string.IsNullOrWhiteSpace(raw)) {
             return false;
         }
 
-        var compiled = NativeArrays.GetValue(raw, CompileNativeArray);
-        var native = compiled.Parts;
-        if (native != null) {
-            var arr = nativeValues ??= new float[64];
-            for (int i = 0; i < native.Length; i++) {
-                if (!native[i].Evaluate(out double value)) {
-                    native = null;
-                    break;
-                }
-                arr[i] = (float)value;
-            }
-            if (native != null) {
-                values = arr.AsSpan(0, compiled.Parts.Length);
-                return true;
-            }
-        }
-
-        if (compiled.Js == null) {
-            return false;
-        }
-
+        string script = Scripts.GetValue(raw, text => FxValue.SanitizeJsExpression(FxValue.WrapJsBlock(text.Trim())));
         object result = null;
         try {
-            if (!FxValue.TryEvaluateSanitizedJs(compiled.Js, out result) || result == null) {
+            if (!FxValue.TryEvaluateSanitizedJs(script, out result) || result == null) {
                 return false;
             }
 
-            if (result is System.Collections.IList list && list.Count > 0 && list.Count <= 64) {
+            if (result is System.Collections.IList { Count: > 0 and <= MaxComponents } list) {
                 var arr = new float[list.Count];
                 for (int i = 0; i < list.Count; i++) {
                     arr[i] = Convert.ToSingle(list[i], CultureInfo.InvariantCulture);

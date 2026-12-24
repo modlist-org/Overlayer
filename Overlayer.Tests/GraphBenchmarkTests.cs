@@ -30,24 +30,10 @@ public sealed class GraphBenchmarkTests {
         this.output = output;
     }
 
-    static GraphBenchmarkTests() {
-        try {
-            string baseDir = AppContext.BaseDirectory;
-            string dir = Path.GetFullPath(Path.Combine(baseDir, "..", "..", "..", "..", "..", "O5Kit", "native", "zig-out", "lib"));
-            if (Directory.Exists(dir)) {
-                string so = Directory.GetFiles(dir, "O5KitNative.*").FirstOrDefault();
-                if (!string.IsNullOrEmpty(so)) {
-                    Environment.SetEnvironmentVariable("O5NATIVE_PATH", so);
-                }
-            }
-        } catch {
-        }
-    }
-
     [Fact]
     public void RunAndExportBenchmark() {
-        if (!O5Expr.IsSupported) {
-            output.WriteLine("O5Expr is not supported, skipping benchmark.");
+        if (!OvNative.IsAvailable) {
+            output.WriteLine("OvNative is not supported, skipping benchmark.");
             return;
         }
 
@@ -72,7 +58,7 @@ public sealed class GraphBenchmarkTests {
         {
             string code = "50 + 40 * Math.sin(t * 2)";
             using var v8Func = v8.Evaluate($"(function(t){{ return ({code}); }})") as Microsoft.ClearScript.ScriptObject;
-            using var engine = new GraphExpressionEngine(testTags.TryGetValue, null, c => v8.Evaluate(c) as Microsoft.ClearScript.ScriptObject);
+            using var engine = new GraphExpressionEngine(testTags.TryGetValue, c => v8.Evaluate(c) as Microsoft.ClearScript.ScriptObject);
             engine.Compile(code);
 
             // Warmup
@@ -119,7 +105,7 @@ public sealed class GraphBenchmarkTests {
         {
             string code = "Tag(\"Kps\") * 2";
             using var v8Func = v8.Evaluate($"(function(t){{ return ({code}); }})") as Microsoft.ClearScript.ScriptObject;
-            using var engine = new GraphExpressionEngine(testTags.TryGetValue, null, c => v8.Evaluate(c) as Microsoft.ClearScript.ScriptObject);
+            using var engine = new GraphExpressionEngine(testTags.TryGetValue, c => v8.Evaluate(c) as Microsoft.ClearScript.ScriptObject);
             engine.Compile(code);
 
             // Warmup
@@ -166,7 +152,7 @@ public sealed class GraphBenchmarkTests {
         {
             string code = "Fps + Kps * 2";
             using var v8Func = v8.Evaluate($"(function(t){{ return ({code}); }})") as Microsoft.ClearScript.ScriptObject;
-            using var engine = new GraphExpressionEngine(testTags.TryGetValue, null, c => v8.Evaluate(c) as Microsoft.ClearScript.ScriptObject);
+            using var engine = new GraphExpressionEngine(testTags.TryGetValue, c => v8.Evaluate(c) as Microsoft.ClearScript.ScriptObject);
             engine.Compile(code);
 
             // Warmup

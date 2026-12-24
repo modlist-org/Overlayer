@@ -46,7 +46,7 @@ public class ImplJsGeneratorTests {
         // Verify with V8 engine directly
         using var engine = new V8ScriptEngine();
         // Provide mock TagAccessHelper so Tag proxy doesn't throw on invocation
-        engine.Execute("globalThis.TagAccessHelper = { Get: () => 42 };");
+        engine.Execute("globalThis.TagAccessHelper = { Function: () => () => 42 };");
         engine.Execute(js);
 
         // Verify zero-arg tags have valueOf and toString
@@ -79,7 +79,7 @@ public class ImplJsGeneratorTests {
         string js = ImplJsGenerator.BuildJs(tags);
 
         using var engine = new V8ScriptEngine();
-        engine.Execute("globalThis.TagAccessHelper = { Get: (prop) => prop === 'Score' ? 100 : 0 };");
+        engine.Execute("globalThis.TagAccessHelper = { Function: (prop) => () => prop === 'Score' ? 100 : 0 };");
         engine.Execute(js);
 
         // Calling Score() directly without Tag. prefix works
