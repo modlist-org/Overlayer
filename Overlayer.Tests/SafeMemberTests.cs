@@ -58,6 +58,24 @@ public sealed class SafeMemberTests {
     }
 
     [Fact]
+    public async Task Init_DoesNotDeadlockWithMembersResolvingOnFirstUse() {
+        var work = Task.Run(() => {
+            for (int round = 0; round < 50; round++) {
+                var members = Enumerable.Range(0, 200)
+                    .Select(_ => new SafeMember<int>(new SafeMemberConfig(nameof(DummyTarget), nameof(DummyTarget.Level)))).ToArray();
+                // From both ends, so the two threads meet somewhere in the middle.
+                Parallel.Invoke(
+                    () => SafeAccess.Init(typeof(DummyTarget).Assembly),
+                    () => {
+                        for (int i = members.Length - 1; i >= 0; i--) _ = members[i].IsResolved;
+                    });
+            }
+        });
+        Assert.Same(work, await Task.WhenAny(work, Task.Delay(TimeSpan.FromSeconds(20))));
+        await work;
+    }
+
+    [Fact]
     public void MissingMember_ReturnsFallbackWithoutThrowing() {
         var m = Eager<int>("NoSuchMember_xyz");
 

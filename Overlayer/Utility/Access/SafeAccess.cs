@@ -23,6 +23,7 @@ public static class SafeAccess {
     }
 
     public static void Init(params Assembly[] assemblies) {
+        List<SafeMemberBase> pending = [];
         lock (syncLock) {
             typeCache.Clear();
             foreach (var asm in assemblies) {
@@ -48,22 +49,26 @@ public static class SafeAccess {
                 }
             }
             SweepLocked();
-            int total = 0;
-            int resolved = 0;
             foreach (var weak in members) {
                 if (weak.TryGetTarget(out var member) && member != null) {
-                    total++;
-                    try {
-                        if (member.Resolve()) {
-                            resolved++;
-                        }
-                    } catch {
-                    }
+                    pending.Add(member);
                 }
             }
-            if (total > 0) {
-                Logger?.Invoke($"[SafeAccess] Resolved {resolved}/{total} members.");
+        }
+
+        // Resolving takes the member's lock, then syncLock through FindType. Doing it with syncLock held
+        // would deadlock with a thread that is resolving the same member on first use.
+        int resolved = 0;
+        foreach (var member in pending) {
+            try {
+                if (member.Resolve()) {
+                    resolved++;
+                }
+            } catch {
             }
+        }
+        if (pending.Count > 0) {
+            Logger?.Invoke($"[SafeAccess] Resolved {resolved}/{pending.Count} members.");
         }
     }
 
