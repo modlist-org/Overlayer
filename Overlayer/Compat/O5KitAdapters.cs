@@ -31,18 +31,59 @@ public sealed class OverlayerFontProvider : IFontProvider {
     private TMP_FontAsset _medium;
     private TMP_FontAsset _monospace;
     private bool _useUserResources;
+    // Whether the font above still is what its slot resolves to. The fonts stay set either way:
+    // RefreshExistingText looks for text that still uses them.
+    private bool _regularFresh, _mediumFresh, _monospaceFresh;
+    private (string, string, string, List<string>, List<string>, List<string>, int) _resolvedFor;
 
     public TMP_FontAsset Regular {
         get {
-            _regular = ResolveSlot("regular", Asset.SUIT_Regular, EffectiveRegularKey(), MainCore.Conf.SystemFontFallbacks.Value);
-            AttachBoldWeight(_regular, Medium);
+            CheckInputs();
+            var medium = Medium;
+            if (!_regularFresh || _regular == null) {
+                _regular = ResolveSlot("regular", Asset.SUIT_Regular, EffectiveRegularKey(), MainCore.Conf.SystemFontFallbacks.Value);
+                AttachBoldWeight(_regular, medium);
+                _regularFresh = medium != null;
+            }
             return _regular;
         }
     }
-    public TMP_FontAsset Medium => _medium = ResolveSlot(
-        "medium", Asset.SUIT_Medium, EffectiveMediumKey(), EffectiveMediumFallbacks());
-    public TMP_FontAsset Monospace => _monospace = ResolveSlot(
-        "monospace", Asset.JetBrainsMonoNL_Medium, MainCore.Conf.CodeFontKey.Value, MainCore.Conf.CodeFontFallbacks.Value);
+    public TMP_FontAsset Medium {
+        get {
+            CheckInputs();
+            if (!_mediumFresh || _medium == null) {
+                _medium = ResolveSlot("medium", Asset.SUIT_Medium, EffectiveMediumKey(), EffectiveMediumFallbacks());
+                _mediumFresh = true;
+                // Regular's bold weight points at the medium font.
+                _regularFresh = false;
+            }
+            return _medium;
+        }
+    }
+    public TMP_FontAsset Monospace {
+        get {
+            CheckInputs();
+            if (!_monospaceFresh || _monospace == null) {
+                _monospace = ResolveSlot("monospace", Asset.JetBrainsMonoNL_Medium, MainCore.Conf.CodeFontKey.Value, MainCore.Conf.CodeFontFallbacks.Value);
+                _monospaceFresh = true;
+            }
+            return _monospace;
+        }
+    }
+
+    private void Invalidate() => _regularFresh = _mediumFresh = _monospaceFresh = false;
+
+    // Settings can also change, and fonts load, without a RefreshExistingText call.
+    private void CheckInputs() {
+        var conf = MainCore.Conf;
+        var inputs = (conf.SystemFontKey.Value, conf.SystemMediumFontKey.Value, conf.CodeFontKey.Value,
+            conf.SystemFontFallbacks.Value, conf.SystemMediumFontFallbacks.Value, conf.CodeFontFallbacks.Value,
+            _useUserResources ? UserResourceManager.Fnt.Keys.Count : 0);
+        if (!inputs.Equals(_resolvedFor)) {
+            _resolvedFor = inputs;
+            Invalidate();
+        }
+    }
     public TMP_FontAsset Icons => MainCore.Icons?.O5KitFont;
 
     private static List<string> EffectiveMediumFallbacks() {
@@ -107,6 +148,7 @@ public sealed class OverlayerFontProvider : IFontProvider {
         }
         var oldFonts = new[] { _regular, _medium, _monospace };
         _useUserResources = enabled;
+        Invalidate();
         var newFonts = new[] { Regular, Medium, Monospace };
         if (Overlayer.UI.UICore.CanvasObj != null) {
             var directUserFonts = new HashSet<TMP_FontAsset>();
@@ -149,6 +191,7 @@ public sealed class OverlayerFontProvider : IFontProvider {
         TMP_FontAsset oldRegular = _regular;
         TMP_FontAsset oldMedium = _medium;
         TMP_FontAsset oldMonospace = _monospace;
+        Invalidate();
         TMP_FontAsset newRegular = Regular;
         TMP_FontAsset newMedium = Medium;
         TMP_FontAsset newMonospace = Monospace;

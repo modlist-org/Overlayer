@@ -22,6 +22,7 @@ using System.Globalization;
 using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.UI;
+using static Overlayer.UI.Overlay.OvInspectorBuilder;
 
 #if ML && IL2CPP
 using Il2CppTMPro;
@@ -137,6 +138,13 @@ internal static class PageDocs {
     private static O5Button playgroundExpandBtn;
     private static Action<string> sandboxSyncEditor;
     private static CompileDiagnostic[] sandboxDisplayedDiags = [];
+    // The compile result the diagnostics bar shows; -1 redraws it.
+    private static long sandboxDiagGeneration = -1;
+    private static TextEngineState sandboxDiagState;
+
+    // Typing restarts the wait; any other redraw of the results cancels it.
+    private static readonly SearchDebounce globalSearch = new(() => RenderActiveView(animate: false));
+    private static readonly SearchDebounce explorerSearch = new(() => RebuildTagExplorerList());
 
     // Overview live stats
     private static TextMeshProUGUI overviewTagCountText;
@@ -274,6 +282,7 @@ internal static class PageDocs {
         if (pageRoot == null) {
             return;
         }
+        SearchText.Reset();
         chapters = DocsContent.BuildChapters();
         HideTransientPopups();
         ClearChildren(pageRoot);
@@ -325,7 +334,7 @@ internal static class PageDocs {
             Value = globalQuery,
             OnChanged = val => {
                 globalQuery = val ?? string.Empty;
-                RenderActiveView(animate: false);
+                globalSearch.Changed(globalQuery);
             },
         }));
 
@@ -513,6 +522,7 @@ internal static class PageDocs {
     // ------------------------------------------------------------------
 
     private static void RenderActiveView(bool animate) {
+        globalSearch.Cancel();
         if (bodyContent == null) {
             return;
         }
@@ -647,6 +657,7 @@ internal static class PageDocs {
         sandboxEngine ??= new TextEngineCore();
         sandboxEngine.Text = sandboxTemplate;
         sandboxDisplayedDiags = [];
+        sandboxDiagGeneration = -1;
 
         var card = SharpRounded("TagPlayground", bodyContent, CardBg, BorderSubtle);
         card.raycastTarget = false;
@@ -959,7 +970,14 @@ internal static class PageDocs {
         if (sandboxDiagBox == null || sandboxDiagText == null || sandboxDiagDot == null || sandboxEngine == null) {
             return;
         }
-        if (sandboxEngine.State == TextEngineState.Compiling) {
+        long generation = sandboxEngine.Generation;
+        var state = sandboxEngine.State;
+        if (generation == sandboxDiagGeneration && state == sandboxDiagState) {
+            return;
+        }
+        sandboxDiagGeneration = generation;
+        sandboxDiagState = state;
+        if (state == TextEngineState.Compiling) {
             if (sandboxDiagBox.activeSelf) {
                 sandboxDiagBox.SetActive(false);
             }
@@ -1002,7 +1020,7 @@ internal static class PageDocs {
             Value = explorerQuery,
             OnChanged = v => {
                 explorerQuery = v ?? string.Empty;
-                RebuildTagExplorerList();
+                explorerSearch.Changed(explorerQuery);
             },
         }));
 
@@ -1088,6 +1106,7 @@ internal static class PageDocs {
     }
 
     private static void RebuildTagExplorerList(bool resetScroll = true) {
+        explorerSearch.Cancel();
         for (int i = 0; i < explorerPool.Count; i++) {
             ReleaseExplorerCardSlot(explorerPool[i]);
         }
@@ -1101,9 +1120,10 @@ internal static class PageDocs {
 
         string normQuery = NormalizeSearch(explorerQuery);
         bool hasQuery = !string.IsNullOrEmpty(normQuery);
+        string exactName = explorerQuery.Trim();
 
         var scopedTags = allTags
-            .Where(t => t != null && (!t.IsHidden || (hasQuery && t.Name.Equals(explorerQuery.Trim(), StringComparison.OrdinalIgnoreCase))))
+            .Where(t => t != null && (!t.IsHidden || (hasQuery && t.Name.Equals(exactName, StringComparison.OrdinalIgnoreCase))))
             .Where(t => MatchesExplorerFilter(t, explorerFilter))
             .Where(t => explorerFilter != "Module" || string.IsNullOrEmpty(explorerModule) || string.Equals(GetTagSourceName(t), explorerModule, StringComparison.OrdinalIgnoreCase))
             .ToList();
@@ -1771,19 +1791,31 @@ internal static class PageDocs {
         Color32 lastPlain = default;
         HighlightProbe probe = HighlightProbe.None;
         float lastMeasuredHeight = initHeight;
+        float lastWidth = float.NaN;
+        var fieldGraphic = roInput.InputField.GetComponent<Graphic>();
 
         codeField.AfterLabelUpdate = (sourceText, _) => {
+            // Samples scrolled out of view only keep their height right, so nothing jumps later.
+            float width = sourceText.rectTransform.rect.width;
+            bool changed = sourceText.havePropertiesChanged || !width.Equals(lastWidth);
+            if (!changed && IsClippedAway(fieldGraphic)) {
+                return;
+            }
+            lastWidth = width;
             int geomKey = BuildTextGeometryKey(sourceText, ref layoutKey);
-            float needed = Mathf.Max(52f, Mathf.Ceil(sourceText.preferredHeight + 26f));
-            if (Mathf.Abs(needed - lastMeasuredHeight) > 2f) {
-                lastMeasuredHeight = needed;
-                bodyLe.minHeight = needed;
-                bodyLe.preferredHeight = needed;
+            bool moved = changed || geomKey != lastGeomKey;
+            if (moved) {
+                lastGeomKey = geomKey;
+                float needed = Mathf.Max(52f, Mathf.Ceil(sourceText.preferredHeight + 26f));
+                if (Mathf.Abs(needed - lastMeasuredHeight) > 2f) {
+                    lastMeasuredHeight = needed;
+                    bodyLe.minHeight = needed;
+                    bodyLe.preferredHeight = needed;
+                }
             }
             if (kinds != null) {
                 Color32 plain = sourceText.color;
-                if (geomKey != lastGeomKey || !SameColor(plain, lastPlain) || !probe.IsIntact(sourceText)) {
-                    lastGeomKey = geomKey;
+                if (moved || !SameColor(plain, lastPlain) || !probe.IsIntact(sourceText)) {
                     lastPlain = plain;
                     probe = ApplySyntaxHighlighting(sourceText, kinds);
                 }
@@ -2584,133 +2616,6 @@ internal static class PageDocs {
     // Code Editor Syntax Coloring & Diagnostic Formatting
     // ------------------------------------------------------------------
 
-    private static int BuildTextGeometryKey(TMP_Text text, ref Vector3 layoutKey) {
-        Rect layoutRect = text.rectTransform.rect;
-        Vector3 currentLayout = new(layoutRect.width, layoutRect.height, text.canvas ? text.canvas.scaleFactor : 1f);
-        if (text.havePropertiesChanged || currentLayout != layoutKey) {
-            layoutKey = currentLayout;
-            text.ForceMeshUpdate();
-        }
-        unchecked {
-            int hash = 17;
-            Rect rect = text.rectTransform.rect;
-            hash = (hash * 31) + rect.width.GetHashCode();
-            hash = (hash * 31) + rect.height.GetHashCode();
-            hash = (hash * 31) + text.textInfo.characterCount;
-            for (int i = 0; i < text.textInfo.characterCount; i++) {
-                var ch = text.textInfo.characterInfo[i];
-                if (!ch.isVisible) {
-                    continue;
-                }
-                hash = (hash * 31) + ch.bottomLeft.GetHashCode();
-                hash = (hash * 31) + ch.topRight.GetHashCode();
-            }
-            return hash;
-        }
-    }
-
-    private static HighlightProbe ApplySyntaxHighlighting(TMP_Text text, TagSyntaxKind?[] kinds) {
-        HighlightProbe probe = HighlightProbe.None;
-        Color32 plain = text.color;
-        var textInfo = text.textInfo;
-        for (int i = 0; i < textInfo.characterCount; i++) {
-            var character = textInfo.characterInfo[i];
-            if (!character.isVisible) {
-                continue;
-            }
-            Color32 color = character.index >= 0 && character.index < kinds.Length && kinds[character.index].HasValue
-                ? SyntaxColor(kinds[character.index].Value)
-                : plain;
-            int material = character.materialReferenceIndex;
-            int vertex = character.vertexIndex;
-            var colors = textInfo.meshInfo[material].colors32;
-            colors[vertex] = color;
-            colors[vertex + 1] = color;
-            colors[vertex + 2] = color;
-            colors[vertex + 3] = color;
-            if (probe.Material < 0 && !SameColor(color, plain)) {
-                probe = new HighlightProbe(material, vertex, color);
-            }
-        }
-        text.UpdateVertexData(TMP_VertexDataUpdateFlags.Colors32);
-        return probe;
-    }
-
-    private static bool SameColor(Color32 a, Color32 b)
-        => a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a;
-
-    private static Color32 SyntaxColor(TagSyntaxKind kind) {
-        uint c = TagSyntaxHighlighter.GetColorRgba(kind);
-        return new Color32((byte)(c >> 24), (byte)(c >> 16), (byte)(c >> 8), (byte)c);
-    }
-
-    private readonly struct HighlightProbe(int material, int vertex, Color32 color) {
-        public static readonly HighlightProbe None = new(-1, 0, default);
-        public readonly int Material = material;
-        private readonly int vertex = vertex;
-        private readonly Color32 color = color;
-
-        public bool IsIntact(TMP_Text text) {
-            if (Material < 0) {
-                return true;
-            }
-            var meshInfo = text.textInfo.meshInfo;
-            if (Material >= meshInfo.Length) {
-                return false;
-            }
-            var colors = meshInfo[Material].colors32;
-            return colors != null && vertex < colors.Length && SameColor(colors[vertex], color);
-        }
-    }
-
-    private static void UpdateLineNumbers(
-        TextMeshProUGUI lineNumbers,
-        string value,
-        CompileDiagnostic[] diagnostics,
-        TMP_Text layout
-    ) {
-        if (lineNumbers == null) {
-            return;
-        }
-        value ??= string.Empty;
-        int count = 1;
-        foreach (char c in value) {
-            if (c == '\n') {
-                count++;
-            }
-        }
-        var severities = new CompileSeverity?[count];
-        foreach (var d in diagnostics ?? []) {
-            int line = GetLine(value, d.Context.Index);
-            if (line >= 0 && line < count && (!severities[line].HasValue || d.Severity > severities[line].Value)) {
-                severities[line] = d.Severity;
-            }
-        }
-
-        string Number(int i) => severities[i] switch {
-            CompileSeverity.Error => $"<color=#E2676D>{i + 1}</color>",
-            CompileSeverity.Warning => $"<color=#FFE591>{i + 1}</color>",
-            CompileSeverity.Info => $"<color=#96B7FF>{i + 1}</color>",
-            _ => (i + 1).ToString(CultureInfo.InvariantCulture)
-        };
-
-        var labels = new List<string>(count);
-        int logical = 0;
-        if (layout != null) {
-            var info = layout.textInfo;
-            for (int i = 0; i < info.lineCount && logical < count; i++) {
-                int ci = info.lineInfo[i].firstCharacterIndex;
-                int start = ci >= 0 && ci < info.characterCount ? info.characterInfo[ci].index : -1;
-                bool startsLine = i == 0 || (start > 0 && start <= value.Length && value[start - 1] == '\n');
-                labels.Add(startsLine ? Number(logical++) : string.Empty);
-            }
-        }
-        while (logical < count) {
-            labels.Add(Number(logical++));
-        }
-        lineNumbers.text = string.Join("\n", labels);
-    }
-
     private static string FormatDiagnostic(CompileDiagnostic diagnostic) {
         object[] data = diagnostic.Data ?? [];
         string Data(int index, string fallback = "?")
@@ -2772,24 +2677,10 @@ internal static class PageDocs {
     // Search & Tag Metadata Helpers
     // ------------------------------------------------------------------
 
-    private static string NormalizeSearch(string raw) {
-        if (string.IsNullOrWhiteSpace(raw)) {
-            return string.Empty;
-        }
-        string n = StringUtils.Normalize(raw);
-        return DocsContent.IsKorean ? StringUtils.NormalizeToHangulChosung(n) : n;
-    }
+    private static string NormalizeSearch(string raw) => SearchText.Normalize(raw, DocsContent.IsKorean);
 
-    private static bool MatchesText(string haystack, string normQuery) {
-        if (string.IsNullOrEmpty(haystack)) {
-            return false;
-        }
-        string n = StringUtils.Normalize(haystack);
-        if (n.Contains(normQuery)) {
-            return true;
-        }
-        return DocsContent.IsKorean && StringUtils.NormalizeToHangulChosung(n).Contains(normQuery);
-    }
+    private static bool MatchesText(string haystack, string normQuery) =>
+        !string.IsNullOrEmpty(haystack) && SearchText.NormalizeCached(haystack, DocsContent.IsKorean).Contains(normQuery);
 
     private static bool SectionMatches(DocChapter ch, DocSection sec, string normQuery) {
         if (MatchesText(ch.Title, normQuery) || MatchesText(sec.Title, normQuery) || MatchesText(sec.Summary, normQuery)) {

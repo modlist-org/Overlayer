@@ -36,7 +36,8 @@ pub fn start() bool {
     if (!platform.open()) return false;
     _ = pollCount();
     running.store(true, .release);
-    thread = std.Thread.spawn(.{ .stack_size = 256 * 1024 }, run, .{}) catch {
+    // glibc takes the thread-local data of the whole process out of it, and fails when too little is left.
+    thread = std.Thread.spawn(.{ .stack_size = 1024 * 1024 }, run, .{}) catch {
         running.store(false, .release);
         platform.close();
         return false;
@@ -186,6 +187,7 @@ const linux = struct {
     const typing_keys = 11;
     const max_nodes = 256;
     const rescan_milliseconds = 3000;
+    const max_rescan_milliseconds = 60 * 1000;
 
     var stop_event: os.fd_t = -1;
     /// `stop_event`, then the keyboards.
@@ -275,9 +277,15 @@ const linux = struct {
         }
     }
 
+    /// A device that is off limits mostly stays so, and each look opens every node.
+    fn nextRescan(delay: i32, allowed: bool) i32 {
+        return if (allowed) rescan_milliseconds else @min(delay * 2, max_rescan_milliseconds);
+    }
+
     fn run() void {
+        var delay: i32 = rescan_milliseconds;
         while (true) {
-            const ready_count = os.poll(&fds, @intCast(count), rescan_milliseconds);
+            const ready_count = os.poll(&fds, @intCast(count), delay);
             switch (os.errno(ready_count)) {
                 .SUCCESS => {},
                 .INTR => continue,
@@ -285,7 +293,7 @@ const linux = struct {
             }
             if (ready_count == 0) {
                 // One may have been plugged in.
-                _ = findKeyboards();
+                delay = nextRescan(delay, findKeyboards());
                 continue;
             }
             if (fds[0].revents != 0) return;
@@ -294,6 +302,7 @@ const linux = struct {
                 i -= 1;
                 if (fds[i].revents == 0 or readEvents(fds[i].fd)) continue;
                 _ = os.close(fds[i].fd);
+                delay = rescan_milliseconds;
                 count -= 1;
                 fds[i] = fds[count];
                 nodes[i] = nodes[count];
@@ -321,6 +330,16 @@ test "starts and stops" {
         try testing.expect(!isRunning());
         stop();
     }
+}
+
+test "looking for keyboards slows down while one is off limits" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var delay: i32 = linux.rescan_milliseconds;
+    delay = linux.nextRescan(delay, false);
+    try testing.expectEqual(@as(i32, 6000), delay);
+    for (0..40) |_| delay = linux.nextRescan(delay, false);
+    try testing.expectEqual(@as(i32, linux.max_rescan_milliseconds), delay);
+    try testing.expectEqual(@as(i32, linux.rescan_milliseconds), linux.nextRescan(delay, true));
 }
 
 test "a held key is one press" {

@@ -38,11 +38,17 @@ public static class Compiler {
         if (sig == null || !sig.IsExecutable) {
             compiledFunc = () => parsed.Raw;
         } else {
-            Func<string> inner;
             try {
-                var expr = ExpressionBuilder.Build(tag, sig, diagnostics);
-                var lambda = Expression.Lambda<Func<string>>(expr);
-                inner = lambda.Compile();
+                if (tag.IsJS && tag.JSFunction != null) {
+                    string format = sig.HasFormat ? sig.Format : null;
+                    js = new JsBinding(tag, ExpressionBuilder.ArgumentValues(tag, sig), format == null
+                        ? JsResultFormatter.ToDisplayString
+                        : value => JsResultFormatter.ToFormattedString(value, format));
+                    compiledFunc = js.Invoke;
+                } else {
+                    var expr = ExpressionBuilder.Build(tag, sig, diagnostics);
+                    compiledFunc = Expression.Lambda<Func<string>>(expr).Compile();
+                }
             } catch (Exception e) {
                 diagnostics.Add(new CompileDiagnostic(
                     DiagnosticId.InternalError,
@@ -55,15 +61,6 @@ public static class Compiler {
                     [.. diagnostics]
                 );
             }
-            if (tag.IsJS && tag.JSFunction != null) {
-                string format = sig.HasFormat ? sig.Format : null;
-                js = new JsBinding(tag, ExpressionBuilder.ArgumentValues(tag, sig), format == null
-                    ? JsResultFormatter.ToDisplayString
-                    : value => JsResultFormatter.ToFormattedString(value, format));
-                // Same call and formatting as the expression tree, plus result memo.
-                inner = js.Invoke;
-            }
-            compiledFunc = inner;
         }
 
         return new CompiledPlaceholder(

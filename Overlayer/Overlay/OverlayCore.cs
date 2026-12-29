@@ -1,3 +1,4 @@
+using Newtonsoft.Json.Linq;
 using Overlayer.Core;
 using Overlayer.IO;
 using Overlayer.IO.Fx;
@@ -19,6 +20,8 @@ public static class OverlayCore {
     private static string SaveDir => Path.Combine(MainCore.Paths?.RootPath ?? Path.Combine(Environment.CurrentDirectory, "UserData", "Overlayer"), "Canvases");
     private static string ObjectSaveDir => Path.Combine(SaveDir, "Objects");
     public static string ExportDir => Path.Combine(SaveDir, "Export");
+    // Frames left of a layout refresh: the first applies everything, the others catch what settles late.
+    private const int LayoutRefreshFrames = 3;
     private static int pendingLayoutRefreshes;
     // Files of canvases/objects the user deleted. Saving removes only these:
     // a file is never deleted just because its canvas is missing from the
@@ -58,6 +61,7 @@ public static class OverlayCore {
         }
 
         FxConverters.RegisterDefaultConverters();
+        FlushSaves();
 
         Core = new GameObject(nameof(OverlayCore));
         Core.transform.SetParent(parent.transform, false);
@@ -357,7 +361,7 @@ public static class OverlayCore {
         OvCanvas.RefreshLayouts(Canvases);
     }
 
-    public static void RequestLayoutRefresh() => pendingLayoutRefreshes = Math.Max(pendingLayoutRefreshes, 3);
+    public static void RequestLayoutRefresh() => pendingLayoutRefreshes = LayoutRefreshFrames;
 
     public static void Tick() {
         foreach (var canvas in Canvases) {
@@ -372,10 +376,65 @@ public static class OverlayCore {
             return;
         }
 
-        pendingLayoutRefreshes--;
-        OvCanvas.RefreshLayouts(Canvases);
+        if (pendingLayoutRefreshes-- == LayoutRefreshFrames) {
+            OvCanvas.RefreshLayouts(Canvases);
+        } else {
+            OvCanvas.SettleLayouts(Canvases);
+        }
     }
 
+    // Latest content by path, null for a file to delete.
+    private static readonly Dictionary<string, JToken> pendingWrites = [];
+    private static bool writeScheduled;
+    // Held while writing, so an older content never lands on a newer one.
+    private static readonly object writeLock = new();
+
+    private static void QueueWrite(string path, JToken content) {
+        lock (pendingWrites) {
+            pendingWrites[path] = content;
+            if (writeScheduled) {
+                return;
+            }
+            writeScheduled = true;
+        }
+        _ = Task.Run(FlushSaves);
+    }
+
+    /// <summary>Finishes every save so far. Until then the files may be older than the canvases.</summary>
+    internal static void FlushSaves() {
+        lock (writeLock) {
+            KeyValuePair<string, JToken>[] writes;
+            lock (pendingWrites) {
+                writes = [.. pendingWrites];
+                pendingWrites.Clear();
+                writeScheduled = false;
+            }
+            foreach (var write in writes) {
+                try {
+                    if (write.Value == null) {
+                        File.Delete(write.Key);
+                        continue;
+                    }
+                    // Every canvas is saved together, and mostly one of them changed.
+                    string text = write.Value.ToString();
+                    if (!File.Exists(write.Key) || File.ReadAllText(write.Key) != text) {
+                        IO.Utility.AtomicFile.WriteAllText(write.Key, text);
+                    }
+                } catch (Exception e) {
+                    if (write.Value == null) {
+                        lock (pendingWrites) {
+                            if (!pendingWrites.ContainsKey(write.Key)) {
+                                pendingWrites[write.Key] = null;
+                            }
+                        }
+                    }
+                    MainCore.Log.Err($"[{nameof(OverlayCore)}] Failed to save {write.Key}: {e.Message}");
+                }
+            }
+        }
+    }
+
+    /// <summary>Takes the content now and writes what changed in the background.</summary>
     public static void SaveAllCanvases() {
         try {
             if (!Directory.Exists(SaveDir)) {
@@ -404,7 +463,7 @@ public static class OverlayCore {
                 }
                 usedNames.Add(fileName);
                 string filePath = Path.Combine(SaveDir, fileName);
-                IO.Utility.AtomicFile.WriteAllText(filePath, canvas.Serialize().ToString());
+                QueueWrite(filePath, canvas.Serialize());
                 canvas.SourceFile = filePath;
             }
 
@@ -445,7 +504,7 @@ public static class OverlayCore {
                 }
                 usedNames.Add(fileName);
                 string filePath = Path.Combine(ObjectSaveDir, fileName);
-                IO.Utility.AtomicFile.WriteAllText(filePath, obj.Serialize().ToString());
+                QueueWrite(filePath, obj.Serialize());
                 obj.SourceFile = filePath;
             }
 
@@ -458,10 +517,7 @@ public static class OverlayCore {
     private static void DeleteRemoved(string dir, HashSet<string> deleted, HashSet<string> usedNames) {
         foreach (string name in deleted) {
             if (!usedNames.Contains(name)) {
-                string path = Path.Combine(dir, name);
-                if (File.Exists(path)) {
-                    File.Delete(path);
-                }
+                QueueWrite(Path.Combine(dir, name), null);
             }
         }
         deleted.Clear();
@@ -497,6 +553,7 @@ public static class OverlayCore {
 
         SaveAllCanvases();
         SaveAllObjects();
+        FlushSaves();
         PackageStore.UnloadAll();
 
         for (int i = Canvases.Count - 1; i >= 0; i--) {

@@ -30,6 +30,7 @@ internal static class PageResources {
     private static O5Button modeButton;
     private static O5Button storageModeButton;
     private static O5InputField searchInput;
+    private static readonly SearchDebounce search = new(BuildList);
     private static O5Toggle mipChainToggle;
     private static O5Toggle linearToggle;
     private static RectTransform imageSettingsRow;
@@ -142,7 +143,7 @@ internal static class PageResources {
         searchRow.anchorMax = new Vector2(1f, 1f);
         searchRow.offsetMin = new Vector2(18f, -352f);
         searchRow.offsetMax = new Vector2(-18f, -302f);
-        searchInput = O5Factory.Input(O5KitAdapters.Ctx, searchRow, "resource_search", new O5InputOptions { DefaultValue = string.Empty, Value = string.Empty, OnChanged = _ => BuildList(), Placeholder = T("SEARCH_RESOURCE", "Search resources"), Icon = MainCore.Icons.Get(UIIcon.MagnifyingGlass) });
+        searchInput = O5Factory.Input(O5KitAdapters.Ctx, searchRow, "resource_search", new O5InputOptions { DefaultValue = string.Empty, Value = string.Empty, OnChanged = search.Changed, Placeholder = T("SEARCH_RESOURCE", "Search resources"), Icon = MainCore.Icons.Get(UIIcon.MagnifyingGlass) });
         searchInput.Placeholder.gameObject.AddComponent<TextLocalization>().Init("SEARCH_RESOURCE", "Search resources");
         searchInput.Rect.AddToolTip(O5KitAdapters.Ctx, () => MainCore.Tr.Get(
             "SEARCH_RESOURCE_TOOLTIP",
@@ -690,6 +691,7 @@ internal static class PageResources {
     internal static void RefreshList() => BuildList();
 
     private static void BuildList() {
+        search.Cancel();
         if (listContent == null) {
             return;
         }

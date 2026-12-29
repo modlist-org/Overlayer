@@ -3,7 +3,6 @@ using O5Kit.Core;
 using O5Kit.Input;
 using Overlayer.Core;
 using UnityEngine;
-using UnityEngine.EventSystems;
 using UnityEngine.UI;
 
 namespace Overlayer.UI;
@@ -30,13 +29,6 @@ internal static class ScrollIndicator {
     private static UIScrollController lastHovered;
     private static float rescanAt, alpha;
     private static float targetFrac, targetSize = 1f, shownFrac, shownSize = 1f;
-#if ML && IL2CPP
-    private static readonly Il2CppSystem.Collections.Generic.List<RaycastResult> hits = new();
-#else
-    private static readonly List<RaycastResult> hits = [];
-#endif
-    private static PointerEventData pointer;
-    private static EventSystem pointerEs;
 
     public static void Create(RectTransform window, Transform after) {
         panel = window;
@@ -145,18 +137,7 @@ internal static class ScrollIndicator {
 
     // Topmost UI element under the pointer inside this window, or null.
     private static Transform TopHit(Vector2 mouse) {
-        var es = EventSystem.current;
-        if (es == null) {
-            return null;
-        }
-        if (!ReferenceEquals(pointerEs, es)) {
-            pointerEs = es;
-            pointer = new PointerEventData(es);
-        }
-        pointer.position = mouse;
-        hits.Clear();
-        es.RaycastAll(pointer, hits);
-        foreach (var hit in hits) {
+        foreach (var hit in PointerRaycast.At(mouse)) {
             if (hit.gameObject != null) {
                 var t = hit.gameObject.transform;
                 return t.IsChildOf(panel) ? t : null;

@@ -368,10 +368,14 @@ public sealed class UICodeInputField
     }
 
     private void RestoreLockedCaretIfNavigating() {
+        // Before polling the keys: this runs every frame for every field.
+        if (!completionLocked || !isFocused) {
+            return;
+        }
         bool navKey = O5Input.GetKey(KeyCode.UpArrow) || O5Input.GetKey(KeyCode.DownArrow)
             || O5Input.GetKeyDown(KeyCode.UpArrow) || O5Input.GetKeyDown(KeyCode.DownArrow)
             || O5Input.GetKeyUp(KeyCode.UpArrow) || O5Input.GetKeyUp(KeyCode.DownArrow);
-        if (!completionLocked || !navKey || !isFocused || text != lockedText) {
+        if (!navKey || text != lockedText) {
             return;
         }
 

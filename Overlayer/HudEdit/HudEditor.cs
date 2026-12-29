@@ -21,7 +21,9 @@ namespace Overlayer.HudEdit;
 internal static partial class HudEditor {
     private enum DragMode { None, Move, Scale, Rotate, Marquee, Resize }
 
-    private const int RecollectFrames = 30;
+    // Changes to the object tree are noticed right away; this catches what the structure hash
+    // doesn't cover (a component added by other code, a lock renamed).
+    private const int RecollectFrames = 120;
 
     public static bool IsOpen { get; private set; }
 
@@ -29,6 +31,7 @@ internal static partial class HudEditor {
     private static bool closingRestorePanel;
     private static List<HudElement> elements = [];
     private static int collectedFrame = -1000;
+    private static ulong structureHash;
     private static HudElement hovered;
     private static readonly List<HudElement> selection = [];
 
@@ -119,6 +122,9 @@ internal static partial class HudEditor {
         selection.Clear();
         hovered = null;
         elements.Clear();
+        HudElement.Forget();
+        snapTargets.Clear();
+        snapElements = null;
         undo.Clear();
         pendingPlace.Clear();
         EmptyTrash();
@@ -163,7 +169,7 @@ internal static partial class HudEditor {
         if (pendingPlace.Count > 0) {
             FlushPendingPlace();
         }
-        if (Time.frameCount - collectedFrame >= RecollectFrames) {
+        if (Time.frameCount - collectedFrame >= RecollectFrames || HudElement.StructureHash() != structureHash) {
             Recollect();
         }
         if (selection.RemoveAll(e => !e.IsAlive) > 0) {
@@ -174,27 +180,23 @@ internal static partial class HudEditor {
         if (!IsOpen) {
             return;
         }
-        HandleMouse();
-        if (saveDue > 0f && Time.realtimeSinceStartup >= saveDue) {
-            FlushSave();
+        try {
+            HandleMouse();
+            if (saveDue > 0f && Time.realtimeSinceStartup >= saveDue) {
+                FlushSave();
+            }
+            Render();
+        } finally {
+            HudElement.EndRead();
         }
-        Render();
     }
 
     private static void Recollect() {
         collectedFrame = Time.frameCount;
-        var fresh = HudElement.Collect();
-        // Keep the same wrapper for the same object so undo entries and selection survive.
-        for (int i = 0; i < fresh.Count; i++) {
-            foreach (var old in elements) {
-                if (ReferenceEquals(old.Object, fresh[i].Object) && old.LockReason == fresh[i].LockReason) {
-                    fresh[i] = old;
-                    break;
-                }
-            }
-        }
-        elements = fresh;
-        if (selection.RemoveAll(e => !elements.Contains(e)) > 0) {
+        structureHash = HudElement.StructureHash();
+        elements = HudElement.Collect();
+        dragStillFrames = 0;
+        if (selection.RemoveAll(e => !ReferenceEquals(HudElement.Of(e.Object), e)) > 0) {
             RefreshPanel();
         }
     }
@@ -364,6 +366,8 @@ internal static partial class HudEditor {
             return;
         }
         Save();
+        // Undo in the middle of a drag: the next step puts the dragged objects back in place.
+        dragStillFrames = 0;
         Recollect();
         RefreshPanel();
     }
@@ -379,7 +383,10 @@ internal static partial class HudEditor {
         if (drag == DragMode.Marquee) {
             HudCursor.SetDefault();
             if (Input.GetMouseButton(0)) {
+                HudElement.BeginRead();
                 UpdateMarquee(mouse);
+                // It refreshed the panel, which may have applied a pending edit.
+                HudElement.EndRead();
             } else {
                 EndMarquee();
             }
@@ -387,6 +394,7 @@ internal static partial class HudEditor {
         }
         if (drag != DragMode.None) {
             if (Input.GetMouseButton(0)) {
+                HudElement.BeginRead();
                 UpdateDrag(mouse);
                 UpdateActiveDragCursor(mouse);
             } else {
@@ -417,10 +425,15 @@ internal static partial class HudEditor {
                 return;
             }
         }
+        HudElement.BeginRead();
         var deep = overUi ? null : HitTest(mouse);
         // Hover shows what a click would pick.
         hovered = ResolvePick(deep, Ctrl);
         UpdateMeasure(overUi);
+        // A click can change anything from here on.
+        if (Input.GetMouseButtonDown(0) || Input.GetMouseButtonDown(1)) {
+            HudElement.EndRead();
+        }
         if (overUi) {
             if (hoveredPanelGripAngle.HasValue) {
                 HudCursor.SetResize(hoveredPanelGripAngle.Value);
@@ -619,6 +632,10 @@ internal static partial class HudEditor {
         CommitPanelEdit();
         drag = mode;
         dragStart = targets.Select(e => (e, e.Capture())).ToList();
+        dragElements.Clear();
+        dragElements.AddRange(targets);
+        dragStillFrames = 0;
+        snapElements = null;
         dragMoveBasePositions.Clear();
         foreach (var (_, s) in dragStart) {
             dragMoveBasePositions.Add(s.Position);
@@ -670,8 +687,34 @@ internal static partial class HudEditor {
     private static Vector2 scaleAxisX, scaleAxisY;
     private static bool scaleUseSize;
 
+    private static readonly List<HudElement> dragElements = [];
+
+    // Everything a drag's outcome depends on besides the objects. After the same input twice
+    // (the second pass picks up text that was laid out in between) there is nothing left to do.
+    private static (Vector2 Mouse, int Switches, float SnapDistance, float Grid, float Width, float Height, float Scale) dragInput;
+    private static int dragStillFrames;
+
+    private static bool DragInputChanged(Vector2 mouse) {
+        var conf = MainCore.Conf;
+        int switches = (Shift ? 1 : 0) | (Alt ? 2 : 0) | (conf.HudSnap.Value ? 4 : 0) | (conf.HudGrid.Value ? 8 : 0)
+            | (AutoAnchorOn ? 16 : 0) | (RulersShown ? 32 : 0);
+        var input = (mouse, switches, (float)conf.HudSnapDistance.Value, (float)conf.HudGridSize.Value,
+            (float)Screen.width, (float)Screen.height, UiScale);
+        if (dragStillFrames == 0 || input != dragInput) {
+            dragInput = input;
+            dragStillFrames = 1;
+            return true;
+        }
+        return ++dragStillFrames <= 2;
+    }
+
     private static void UpdateDrag(Vector2 mouse) {
         if (!dragChanged && (mouse - dragMouseStart).sqrMagnitude < 4f) {
+            return;
+        }
+        // Snapping also follows objects that move by themselves.
+        bool following = drag == DragMode.Move && snapFollows && !Alt && MainCore.Conf.HudSnap.Value;
+        if (!DragInputChanged(mouse) && !following) {
             return;
         }
         dragChanged = true;
@@ -684,7 +727,7 @@ internal static partial class HudEditor {
                 Vector2 screenDelta = mouse - dragMouseStart;
                 ApplyMove(screenDelta);
                 if (!Alt && MainCore.Conf.HudSnap.Value) {
-                    Vector2 snap = SnapOffset(dragStart.Select(d => d.Element).ToList());
+                    Vector2 snap = SnapOffset(dragElements);
                     if (snap != Vector2.zero) {
                         ApplyMove(screenDelta + snap);
                     }
@@ -822,42 +865,41 @@ internal static partial class HudEditor {
 
         float bestX = threshold, dx = 0f, lineX = float.NaN;
         float bestY = threshold, dy = 0f, lineY = float.NaN;
-        void TryX(float line) {
-            foreach (float v in new[] { minX, (minX + maxX) * 0.5f, maxX }) {
-                float d = line - v;
-                if (Mathf.Abs(d) < bestX) { bestX = Mathf.Abs(d); dx = d; lineX = line; }
+        // The box's near edge, middle and far edge against one line; the first of equals wins.
+        static void Try(float line, float min, float max, ref float best, ref float delta, ref float at) {
+            for (int i = 0; i < 3; i++) {
+                float d = line - (i == 0 ? min : i == 1 ? (min + max) * 0.5f : max);
+                if (Mathf.Abs(d) < best) { best = Mathf.Abs(d); delta = d; at = line; }
             }
         }
-        void TryY(float line) {
-            foreach (float v in new[] { minY, (minY + maxY) * 0.5f, maxY }) {
-                float d = line - v;
-                if (Mathf.Abs(d) < bestY) { bestY = Mathf.Abs(d); dy = d; lineY = line; }
-            }
-        }
+        void TryX(float line) => Try(line, minX, maxX, ref bestX, ref dx, ref lineX);
+        void TryY(float line) => Try(line, minY, maxY, ref bestY, ref dy, ref lineY);
 
         TryX(0f); TryX(Screen.width * 0.5f); TryX(Screen.width);
         TryY(0f); TryY(Screen.height * 0.5f); TryY(Screen.height);
-        var guideXs = new List<float>();
-        var guideYs = new List<float>();
-        GuideLines(guideXs, guideYs);
-        foreach (float x in guideXs) {
+        snapGuideX.Clear();
+        snapGuideY.Clear();
+        GuideLines(snapGuideX, snapGuideY);
+        foreach (float x in snapGuideX) {
             TryX(x);
         }
-        foreach (float y in guideYs) {
+        foreach (float y in snapGuideY) {
             TryY(y);
         }
         var self = new Box(minX, maxX, minY, maxY);
-        var others = new List<Box>();
-        var other = new Vector3[4];
-        foreach (var o in elements) {
-            if (!o.IsAlive || moving.Contains(o) || moving.Any(m => IsAncestor(m.Object, o.Object))) {
+        var others = snapOthers;
+        others.Clear();
+        CollectSnapTargets(moving);
+        foreach (var target in snapTargets) {
+            if (target.Live) {
+                target.Refresh();
+            }
+            if (!target.Alive) {
                 continue;
             }
-            o.GetScreenCorners(other);
-            Bounds(other, out float oMinX, out float oMaxX, out float oMinY, out float oMaxY);
-            TryX(oMinX); TryX((oMinX + oMaxX) * 0.5f); TryX(oMaxX);
-            TryY(oMinY); TryY((oMinY + oMaxY) * 0.5f); TryY(oMaxY);
-            var box = new Box(oMinX, oMaxX, oMinY, oMaxY);
+            var box = target.Box;
+            TryX(box.MinX); TryX((box.MinX + box.MaxX) * 0.5f); TryX(box.MaxX);
+            TryY(box.MinY); TryY((box.MinY + box.MaxY) * 0.5f); TryY(box.MaxY);
             // Boxes around the moving one (its parents, backgrounds) aren't neighbours to space against.
             if (!box.Contains(self)) {
                 others.Add(box);
@@ -882,7 +924,8 @@ internal static partial class HudEditor {
             float s = GridSpacing;
             float GridDelta(float a, float b, float centre) {
                 float best = float.MaxValue;
-                foreach (float v in new[] { a, (a + b) * 0.5f, b }) {
+                for (int i = 0; i < 3; i++) {
+                    float v = i == 0 ? a : i == 1 ? (a + b) * 0.5f : b;
                     float d = centre + Mathf.Round((v - centre) / s) * s - v;
                     if (Mathf.Abs(d) < Mathf.Abs(best)) {
                         best = d;
@@ -909,11 +952,97 @@ internal static partial class HudEditor {
         return new Vector2(dx, dy);
     }
 
+    // ---- what a drag snaps to ----
+
+    private sealed class SnapTarget(HudElement element, bool live) {
+        /// <summary>Can move during the drag, so it's looked at again for every step.</summary>
+        public readonly bool Live = live;
+        public bool Alive;
+        public Box Box;
+
+        public void Refresh() {
+            Alive = element.IsAlive;
+            if (Alive) {
+                element.GetScreenCorners(boundsCorners);
+                Bounds(boundsCorners, out float x0, out float x1, out float y0, out float y1);
+                Box = new Box(x0, x1, y0, y1);
+            }
+        }
+    }
+
+    private static readonly List<SnapTarget> snapTargets = [];
+    private static readonly List<Box> snapOthers = [];
+    private static readonly List<float> snapGuideX = [];
+    private static readonly List<float> snapGuideY = [];
+    // The element list the targets were made from; null makes them again.
+    private static List<HudElement> snapElements;
+    private static Vector2 snapScreen;
+    private static bool snapFollows;
+
+    // Once per drag (and again after a recollect): everything except what's dragged and its children.
+    private static void CollectSnapTargets(List<HudElement> moving) {
+        var screen = new Vector2(Screen.width, Screen.height);
+        if (ReferenceEquals(snapElements, elements) && screen == snapScreen) {
+            return;
+        }
+        snapElements = elements;
+        snapScreen = screen;
+        snapFollows = false;
+        snapTargets.Clear();
+        foreach (var o in elements) {
+            if (moving.Contains(o) || moving.Any(m => IsAncestor(m.Object, o.Object))) {
+                continue;
+            }
+            bool changes = ChangesByItself(o);
+            snapFollows |= changes;
+            // A group's box is its children's, so it grows with the one being dragged.
+            var target = new SnapTarget(o, changes || moving.Any(m => IsAncestor(o.Object, m.Object)));
+            target.Refresh();
+            snapTargets.Add(target);
+        }
+    }
+
+    // Whether the box can change without anyone editing it: expressions, live text, movers, in
+    // the object, in what it's inside of, or (for groups and layouts) in what it holds.
+    private static bool ChangesByItself(HudElement el) {
+        if (el.Canvas.HasAnyFx || Animated(el.Object)) {
+            return true;
+        }
+        for (var p = el.Object.Parent; p != null; p = p.Parent) {
+            var c = p.Config;
+            bool arranges = c.HorizontalLayoutGroupConfig != null || c.VerticalLayoutGroupConfig != null
+                || c.GridLayoutGroupConfig != null || c.ContentSizeFitterConfig != null;
+            if (p.HasAnyFx || c.MovingManConfig != null || (arranges && Animated(p))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static bool Animated(OvObject obj) {
+        if (obj?.Config is not { } c) {
+            return false;
+        }
+        // Text without a tag never changes.
+        if (obj.HasAnyFx || c.MovingManConfig != null
+            || (c.TextConfig != null && c.TextEngineConfig?.Text.StaticValue?.IndexOf('{') >= 0)) {
+            return true;
+        }
+        foreach (var child in obj.Children) {
+            if (Animated(child)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static readonly Vector3[] boundsCorners = new Vector3[4];
+
     private static bool UnionBounds(IEnumerable<HudElement> items, out float minX, out float maxX, out float minY, out float maxY) {
         minX = minY = float.MaxValue;
         maxX = maxY = float.MinValue;
         bool any = false;
-        var c = new Vector3[4];
+        var c = boundsCorners;
         foreach (var el in items) {
             if (el == null || !el.IsAlive) {
                 continue;

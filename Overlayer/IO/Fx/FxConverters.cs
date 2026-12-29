@@ -18,25 +18,25 @@ public static class FxConverters {
         _defaultsRegistered = true;
 
         // "[x, y]" — each component is a numeric expression
-        FxValue<Vector2>.RegisterConverter(ParseVector2, ReadVector2);
+        FxValue<Vector2>.RegisterConverter(ParseVector2, ReadVector2, 2, 2);
 
         // "[x, y, z]"
-        FxValue<Vector3>.RegisterConverter(ParseVector3, ReadVector3);
+        FxValue<Vector3>.RegisterConverter(ParseVector3, ReadVector3, 3, 3);
 
         // "[x, y, z, w]"
-        FxValue<Vector4>.RegisterConverter(ParseVector4, ReadVector4);
+        FxValue<Vector4>.RegisterConverter(ParseVector4, ReadVector4, 4, 4);
 
         // "[x, y, width, height]"
-        FxValue<Rect>.RegisterConverter(ParseRect, ReadRect);
+        FxValue<Rect>.RegisterConverter(ParseRect, ReadRect, 4, 4);
 
         // "[x, y, z, w]" || "[x, y, z]" (euler)
-        FxValue<Quaternion>.RegisterConverter(ParseQuaternion, ReadQuaternion);
+        FxValue<Quaternion>.RegisterConverter(ParseQuaternion, ReadQuaternion, 3, 4);
 
         // "[r, g, b, a]"
-        FxValue<Color>.RegisterConverter(ParseColor, ReadColor);
+        FxValue<Color>.RegisterConverter(ParseColor, ReadColor, 3, 4);
 
         // "[r1,g1,b1,a1,...]" (16) || "[r,g,b,a]"
-        FxValue<GradientColor>.RegisterConverter(ParseGradientColor, ReadGradientColor);
+        FxValue<GradientColor>.RegisterConverter(ParseGradientColor, ReadGradientColor, 4, 16);
 
         FxValue<Vector2>.RegisterRawReader(ReadVector2);
         FxValue<Vector3>.RegisterRawReader(ReadVector3);
@@ -73,12 +73,7 @@ public static class FxConverters {
 
     public static Vector2 ParseVector2(string raw) {
         Vector2Overflow = null;
-        if (TryJsArray(raw, out var a) && ReadVector2(a, out var value)) {
-            return value;
-        }
-
-        var p = SplitComponents(raw, 2);
-        return new Vector2(Eval(p[0]), Eval(p[1]));
+        return Parse<Vector2>(raw, ReadVector2, 2, 2);
     }
 
     private static bool ReadVector3(ReadOnlySpan<float> a, out Vector3 value) {
@@ -86,42 +81,21 @@ public static class FxConverters {
         return a.Length >= 3;
     }
 
-    public static Vector3 ParseVector3(string raw) {
-        if (TryJsArray(raw, out var a) && ReadVector3(a, out var value)) {
-            return value;
-        }
-
-        var p = SplitComponents(raw, 3);
-        return new Vector3(Eval(p[0]), Eval(p[1]), Eval(p[2]));
-    }
+    public static Vector3 ParseVector3(string raw) => Parse<Vector3>(raw, ReadVector3, 3, 3);
 
     private static bool ReadVector4(ReadOnlySpan<float> a, out Vector4 value) {
         value = a.Length >= 4 ? new Vector4(a[0], a[1], a[2], a[3]) : default;
         return a.Length >= 4;
     }
 
-    public static Vector4 ParseVector4(string raw) {
-        if (TryJsArray(raw, out var a) && ReadVector4(a, out var value)) {
-            return value;
-        }
-
-        var p = SplitComponents(raw, 4);
-        return new Vector4(Eval(p[0]), Eval(p[1]), Eval(p[2]), Eval(p[3]));
-    }
+    public static Vector4 ParseVector4(string raw) => Parse<Vector4>(raw, ReadVector4, 4, 4);
 
     private static bool ReadRect(ReadOnlySpan<float> a, out Rect value) {
         value = a.Length >= 4 ? new Rect(a[0], a[1], a[2], a[3]) : default;
         return a.Length >= 4;
     }
 
-    public static Rect ParseRect(string raw) {
-        if (TryJsArray(raw, out var a) && ReadRect(a, out var value)) {
-            return value;
-        }
-
-        var p = SplitComponents(raw, 4);
-        return new Rect(Eval(p[0]), Eval(p[1]), Eval(p[2]), Eval(p[3]));
-    }
+    public static Rect ParseRect(string raw) => Parse<Rect>(raw, ReadRect, 4, 4);
 
     private static bool ReadQuaternion(ReadOnlySpan<float> a, out Quaternion value) {
         value = a.Length >= 4 ? new Quaternion(a[0], a[1], a[2], a[3])
@@ -129,38 +103,14 @@ public static class FxConverters {
         return a.Length >= 3;
     }
 
-    public static Quaternion ParseQuaternion(string raw) {
-        if (TryJsArray(raw, out var a) && ReadQuaternion(a, out var value)) {
-            return value;
-        }
-
-        var p = SplitComponents(raw, 0);
-
-        return p.Length switch {
-            >= 4 => new Quaternion(Eval(p[0]), Eval(p[1]), Eval(p[2]), Eval(p[3])),
-            3 => Quaternion.Euler(Eval(p[0]), Eval(p[1]), Eval(p[2])),
-            _ => throw new FormatException("Expected [x, y, z, w] or [x, y, z].")
-        };
-    }
+    public static Quaternion ParseQuaternion(string raw) => Parse<Quaternion>(raw, ReadQuaternion, 3, 4);
 
     private static bool ReadColor(ReadOnlySpan<float> a, out Color value) {
         value = a.Length >= 3 ? new Color(a[0], a[1], a[2], a.Length >= 4 ? a[3] : 1.0f) : default;
         return a.Length >= 3;
     }
 
-    public static Color ParseColor(string raw) {
-        if (TryJsArray(raw, out var a) && ReadColor(a, out var value)) {
-            return value;
-        }
-
-        var p = SplitComponents(raw, 0);
-        if (p.Length < 3) {
-            throw new FormatException("Expected [r, g, b, a].");
-        }
-
-        var alpha = p.Length >= 4 ? Eval(p[3]) : 1.0f;
-        return new Color(Eval(p[0]), Eval(p[1]), Eval(p[2]), alpha);
-    }
+    public static Color ParseColor(string raw) => Parse<Color>(raw, ReadColor, 3, 4);
 
     private static bool ReadGradientColor(ReadOnlySpan<float> a, out GradientColor value) {
         value = a.Length >= 16 ? new GradientColor(
@@ -172,23 +122,7 @@ public static class FxConverters {
         return a.Length >= 4;
     }
 
-    public static GradientColor ParseGradientColor(string raw) {
-        if (TryJsArray(raw, out var a) && ReadGradientColor(a, out var value)) {
-            return value;
-        }
-
-        var p = SplitComponents(raw, 0);
-
-        return p.Length switch {
-            >= 16 => new GradientColor(
-                new Color(Eval(p[0]), Eval(p[1]), Eval(p[2]), Eval(p[3])),
-                new Color(Eval(p[4]), Eval(p[5]), Eval(p[6]), Eval(p[7])),
-                new Color(Eval(p[8]), Eval(p[9]), Eval(p[10]), Eval(p[11])),
-                new Color(Eval(p[12]), Eval(p[13]), Eval(p[14]), Eval(p[15]))),
-            >= 4 => new GradientColor(new Color(Eval(p[0]), Eval(p[1]), Eval(p[2]), Eval(p[3])), true),
-            _ => throw new FormatException("Expected [r, g, b, a] or 16 components.")
-        };
-    }
+    public static GradientColor ParseGradientColor(string raw) => Parse<GradientColor>(raw, ReadGradientColor, 4, 16);
 
     public static TEnum ParseEnum<TEnum>(string raw, TEnum fallback = default) where TEnum : struct, Enum {
         if (string.IsNullOrWhiteSpace(raw)) {
@@ -208,31 +142,34 @@ public static class FxConverters {
 
     internal const int MaxComponents = 64;
 
-    private static float Eval(string expr) => FxValue.EvaluateNumericComponent(expr);
-
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<string, string> Scripts = new();
 
-    // FxValue tries the native engine first; this is V8.
-    private static bool TryJsArray(string raw, out float[] values) {
-        values = null;
-        if (string.IsNullOrWhiteSpace(raw)) {
-            return false;
+    // FxValue tries the native engine first; this is V8, then the numbers as they are written.
+    private static T Parse<T>(string raw, FxValue<T>.ArrayReader reader, int minimum, int full) {
+        Span<float> numbers = stackalloc float[MaxComponents];
+        if (!string.IsNullOrWhiteSpace(raw)) {
+            string script = Scripts.GetValue(raw, text => FxValue.SanitizeJsExpression(FxValue.WrapJsBlock(text.Trim())));
+            if (TryRunArray(script, numbers, out int count) && reader(numbers[..count], out T value)
+                || TryReadNumbers(FxValue.SanitizeJsExpression(raw), minimum, full, numbers, out count)
+                && reader(numbers[..count], out value)) {
+                return value;
+            }
         }
+        throw new FormatException($"Expected at least {minimum} numbers.");
+    }
 
-        string script = Scripts.GetValue(raw, text => FxValue.SanitizeJsExpression(FxValue.WrapJsBlock(text.Trim())));
+    /// <summary>Runs <paramref name="script"/> in V8; true when it gave an array of numbers.</summary>
+    internal static bool TryRunArray(string script, Span<float> numbers, out int count) {
+        count = 0;
         object result = null;
         try {
-            if (!FxValue.TryEvaluateSanitizedJs(script, out result) || result == null) {
-                return false;
-            }
-
-            if (result is System.Collections.IList { Count: > 0 and <= MaxComponents } list) {
-                var arr = new float[list.Count];
-                for (int i = 0; i < list.Count; i++) {
-                    arr[i] = Convert.ToSingle(list[i], CultureInfo.InvariantCulture);
+            if (FxValue.TryEvaluateSanitizedJs(script, out result)
+                && result is System.Collections.IList { Count: > 0 and <= MaxComponents } list) {
+                int length = list.Count;
+                for (int i = 0; i < length; i++) {
+                    numbers[i] = Convert.ToSingle(list[i], CultureInfo.InvariantCulture);
                 }
-
-                values = arr;
+                count = length;
                 return true;
             }
         } catch {
@@ -244,46 +181,54 @@ public static class FxConverters {
         return false;
     }
 
-    private static string[] SplitComponents(string input, int expected) {
-        if (string.IsNullOrWhiteSpace(input)) {
-            throw new FormatException("Empty expression.");
-        }
-
-        var text = input.Trim();
-        if (text.Length >= 2 && text[0] == '[' && text[text.Length - 1] == ']') {
+    /// <summary>
+    /// Reads "[1, 2, 3]" without running anything. Takes <paramref name="full"/> numbers when there are as many parts,
+    /// else <paramref name="minimum"/>; false when there are fewer or one of them is no number.
+    /// </summary>
+    internal static bool TryReadNumbers(string input, int minimum, int full, Span<float> numbers, out int count) {
+        count = 0;
+        var text = input.AsSpan().Trim();
+        if (text.Length >= 2 && text[0] == '[' && text[^1] == ']') {
             text = text[1..^1];
         }
 
-        var parts = new List<string>();
+        int parts = 0;
+        int valid = 0;
         int depth = 0;
         int start = 0;
-        for (int i = 0; i < text.Length; i++) {
-            char c = text[i];
-            if (c == '(' || c == '[') {
-                depth++;
-            } else if (c == ')' || c == ']') {
-                depth--;
-            } else if ((c == ',' || c == ';') && depth == 0) {
-                parts.Add(text[start..i]);
-                start = i + 1;
+        for (int i = 0; i <= text.Length; i++) {
+            if (i < text.Length) {
+                char c = text[i];
+                if (c is '(' or '[') {
+                    depth++;
+                } else if (c is ')' or ']') {
+                    depth--;
+                }
+                if (c is not (',' or ';') || depth != 0) {
+                    continue;
+                }
             }
+            var part = text[start..i].Trim();
+            start = i + 1;
+            if (part.IsEmpty) {
+                continue;
+            }
+            if (valid == parts && valid < full && TryNumber(part, out numbers[valid])) {
+                valid++;
+            }
+            parts++;
         }
-        parts.Add(text[start..]);
 
-        string[] result = [.. parts.Select(p => p.Trim()).Where(p => p.Length > 0)];
-        if (expected > 0 && result.Length < expected) {
-            throw new FormatException($"Expected at least {expected} components.");
-        }
-
-        return result;
+        count = parts >= full ? full : minimum;
+        return valid >= count;
     }
 
-    private static string[] Split(string input) {
-        return input.Split([',', ' ', ';'], StringSplitOptions.RemoveEmptyEntries);
-    }
-
-    private static bool TryFloat(string s, out float result) {
-        return float.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out result);
+    private static bool TryNumber(ReadOnlySpan<char> text, out float value) {
+#if NET6_0_OR_GREATER
+        return float.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out value);
+#else
+        return float.TryParse(text.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out value);
+#endif
     }
 
     private static float Num(JToken t, float fallback = 0f) {

@@ -1067,9 +1067,74 @@ public partial class OvCanvasSettingPage : IDisposable {
             }
         }
         SaveActiveTabState();
-        RebuildHierarchy();
+        if (draggedObject == null && HierarchyUpToDate()) {
+            ClearHierarchyDropState();
+            RecolorHierarchy();
+        } else {
+            RebuildHierarchy();
+        }
         RebuildInspector();
     }
+
+    // What each hierarchy row was made for. The first one is the canvas or the edited object.
+    private readonly record struct HierarchyRow(object Target, string Name, int Depth, bool HasChildren, bool Collapsed, Image Image);
+    private readonly System.Collections.Generic.List<HierarchyRow> hierarchyRows = [];
+
+    private bool HierarchyUpToDate() {
+        int at = 1;
+        if (hierarchyRows.Count == 0 || hierarchyRows[0].Image == null) {
+            return false;
+        }
+        var root = hierarchyRows[0];
+        if (currentCanvas != null) {
+            if (!ReferenceEquals(root.Target, currentCanvas) || root.Name != currentCanvas.Config.Name.Value) {
+                return false;
+            }
+        } else if (rootObject == null || !ReferenceEquals(root.Target, rootObject) || root.Name != rootObject.Config.Name.Value) {
+            return false;
+        }
+        foreach (var obj in currentCanvas != null ? currentCanvas.OvObjects : rootObject.Children) {
+            if (!RowsMatch(obj, 0, ref at)) {
+                return false;
+            }
+        }
+        return at == hierarchyRows.Count;
+    }
+
+    private bool RowsMatch(OvObject obj, int depth, ref int at) {
+        if (at >= hierarchyRows.Count) {
+            return false;
+        }
+        var row = hierarchyRows[at++];
+        bool hasChildren = obj.Children.Count > 0;
+        bool collapsed = hasChildren && collapsedObjects.Contains(obj);
+        if (!ReferenceEquals(row.Target, obj) || row.Depth != depth || row.HasChildren != hasChildren
+            || row.Collapsed != collapsed || row.Name != obj.Config.Name.Value) {
+            return false;
+        }
+        if (!collapsed) {
+            foreach (var child in obj.Children) {
+                if (!RowsMatch(child, depth + 1, ref at)) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    private void RecolorHierarchy() {
+        for (int i = 0; i < hierarchyRows.Count; i++) {
+            var row = hierarchyRows[i];
+            if (row.Image != null) {
+                row.Image.color = HierarchyRowColor(i == 0 ? null : (OvObject)row.Target);
+            }
+        }
+    }
+
+    // null: the canvas or edited object at the top.
+    private Color HierarchyRowColor(OvObject obj) => selectedObject == obj ? UIColors.ObjectActive
+        : obj != null && multiSelected.Contains(obj) ? O5Palette.WithAlpha(UIColors.ObjectActive, 0.55f)
+        : UIColors.ObjectBG;
 
     private static RectTransform CreateHierarchyControlRow(Transform parent) {
         GameObject rowObject = new("HierarchyControlRow");
@@ -1101,6 +1166,7 @@ public partial class OvCanvasSettingPage : IDisposable {
             obj.Dispose();
         }
         hierarchyUiObjects.Clear();
+        hierarchyRows.Clear();
 
         for (int i = hierarchyContent.childCount - 1; i >= 0; i--) {
             UnityEngine.Object.Destroy(hierarchyContent.GetChild(i).gameObject);
@@ -1164,7 +1230,9 @@ public partial class OvCanvasSettingPage : IDisposable {
         var btnImg = itemBtn.AddComponent<Image>();
         btnImg.sprite = MainCore.Spr.Get(UISliceSprite.Circle128P1024);
         btnImg.type = Image.Type.Sliced;
-        btnImg.color = (selectedObject == null) ? UIColors.ObjectActive : UIColors.ObjectBG;
+        btnImg.color = HierarchyRowColor(null);
+        hierarchyRows.Add(new(currentCanvas != null ? currentCanvas : rootObject,
+            (currentCanvas != null ? currentCanvas.Config.Name : rootObject.Config.Name).Value, 0, false, false, btnImg));
 
         var tmp = O5Factory.ControlText(O5KitAdapters.Ctx, itemBtn.transform, 24f);
         tmp.text = title;
@@ -1228,9 +1296,8 @@ public partial class OvCanvasSettingPage : IDisposable {
         var btnImg = itemBtn.AddComponent<Image>();
         btnImg.sprite = MainCore.Spr.Get(UISliceSprite.Circle128P1024);
         btnImg.type = Image.Type.Sliced;
-        btnImg.color = selectedObject == obj ? UIColors.ObjectActive
-            : multiSelected.Contains(obj) ? O5Palette.WithAlpha(UIColors.ObjectActive, 0.55f)
-            : UIColors.ObjectBG;
+        btnImg.color = HierarchyRowColor(obj);
+        hierarchyRows.Add(new(obj, obj.Config.Name.Value, depth, hasChildren, collapsed, btnImg));
 
         RectTransform foldoutRect = null;
         if (hasChildren) {

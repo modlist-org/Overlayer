@@ -45,8 +45,8 @@ internal static partial class HudEditor {
         autoAnchorLine = autoAnchorLineImage.rectTransform;
         autoAnchorLine.gameObject.SetActive(false);
 
-        autoAnchorObjDot = BuildAutoAnchorDot("AutoAnchorObjDot", pixelHandleLayer);
-        autoAnchorRefDot = BuildAutoAnchorDot("AutoAnchorRefDot", pixelHandleLayer);
+        autoAnchorObjDot = BuildAutoAnchorDot("AutoAnchorObjDot", anchorLayer);
+        autoAnchorRefDot = BuildAutoAnchorDot("AutoAnchorRefDot", anchorLayer);
         ResetAutoAnchorAnim();
     }
 
@@ -263,6 +263,7 @@ internal static partial class HudEditor {
             cfg.AnchoredPosition.StaticValue += el.ScreenToParentDelta(cornerBefore - (Vector2)autoAnchorCorners[0]);
             cfg.ToUnity(el.Object.GameObject);
         }
+        HudElement.Invalidate();
         el.SyncFittedLayout();
         el.RefreshTextBounds();
         return true;
@@ -286,9 +287,9 @@ internal static partial class HudEditor {
         }
         var el = AutoAnchorOn && selection.Count == 1 && Primary is { IsAlive: true } p ? p : null;
         if (el == null) {
-            autoAnchorLine.gameObject.SetActive(false);
-            autoAnchorObjDot.gameObject.SetActive(false);
-            autoAnchorRefDot.gameObject.SetActive(false);
+            Show(autoAnchorLine, false);
+            Show(autoAnchorObjDot, false);
+            Show(autoAnchorRefDot, false);
             autoAnchorTracked = null;
             return;
         }
@@ -332,17 +333,14 @@ internal static partial class HudEditor {
                 autoAnchorLineImage.color = AutoAnchorLineColor;
             }
             PlacePixelLine(autoAnchorLine, objPt, refPt, 2.5f);
-            autoAnchorLine.SetAsLastSibling();
         } else {
-            autoAnchorLine.gameObject.SetActive(false);
+            Show(autoAnchorLine, false);
         }
 
         autoAnchorObjDot.anchoredPosition = objPt;
-        autoAnchorObjDot.gameObject.SetActive(true);
-        autoAnchorObjDot.SetAsLastSibling();
+        Show(autoAnchorObjDot, true);
 
         autoAnchorRefDot.anchoredPosition = refPt;
-        autoAnchorRefDot.gameObject.SetActive(true);
-        autoAnchorRefDot.SetAsLastSibling();
+        Show(autoAnchorRefDot, true);
     }
 }

@@ -82,14 +82,6 @@ internal static class UISound {
     private static ClipId lastTransitionClip;
     private static float lastTransitionAt = -10f;
 
-    private static EventSystem cachedEs;
-    private static PointerEventData pointerData;
-#if ML && IL2CPP
-    private static readonly Il2CppSystem.Collections.Generic.List<RaycastResult> Hits = new();
-#else
-    private static readonly List<RaycastResult> Hits = [];
-#endif
-
     private static GameObject lastHover;
     private static float lastHoverAt = -10f;
     private static float suppressHoverUntil;
@@ -172,18 +164,10 @@ internal static class UISound {
         float now = Time.unscaledTime;
         TickFocusedInput(es, now);
 
-        if (!ReferenceEquals(cachedEs, es)) {
-            cachedEs = es;
-            pointerData = new PointerEventData(es);
-        }
-
-        pointerData.position = O5Input.MousePosition;
-        Hits.Clear();
-        es.RaycastAll(pointerData, Hits);
-
+        var hits = PointerRaycast.At(O5Input.MousePosition);
         GameObject current = null;
-        if (Hits.Count > 0) {
-            var topGo = Hits[0].gameObject;
+        if (hits.Count > 0) {
+            var topGo = hits[0].gameObject;
             if (topGo != null) {
                 current = FindInteractive(topGo.transform);
             }
@@ -319,9 +303,7 @@ internal static class UISound {
         lastHoveredSlider = null;
         ClearActiveSlider();
         HoldToConfirm.ClearAll();
-        cachedEs = null;
-        pointerData = null;
-        Hits.Clear();
+        PointerRaycast.Reset();
 
         DestroyAllClips();
 

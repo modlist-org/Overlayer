@@ -45,7 +45,8 @@ public static class PackageStore {
             Directory.CreateDirectory(root);
             return;
         }
-        SweepOrphanScripts();
+        // Scripts of packages about to load may stay: InstallScripts leaves the right ones alone.
+        SweepOrphanScripts(InstalledScriptFiles(Directory.GetDirectories(root), d => ReadStateFile(d).Enabled), false);
         foreach (string dir in Directory.GetDirectories(root).OrderBy(Path.GetFileName)) {
             try {
                 RemoveLegacyDir(dir);
@@ -56,6 +57,8 @@ public static class PackageStore {
                 MainCore.Log.Err($"[{nameof(PackageStore)}] Failed to load package {dir}: {e.Message}");
             }
         }
+        // And now the ones whose package didn't load after all (refused, broken).
+        SweepOrphanScripts(InstalledScriptFiles(Packages.Where(p => p.Loaded).Select(p => p.Dir), _ => true), true);
         SweepTempCache();
     }
 
@@ -94,6 +97,10 @@ public static class PackageStore {
 
     public static string ReadZipText(string zipPath, string rel) {
         using var zip = ZipFile.OpenRead(zipPath);
+        return ReadText(zip, rel);
+    }
+
+    private static string ReadText(ZipArchive zip, string rel) {
         var zipEntry = zip.GetEntry((rel ?? string.Empty).Replace('\\', '/'));
         if (zipEntry == null) {
             return null;
@@ -115,6 +122,14 @@ public static class PackageStore {
             return null;
         }
         using var zip = ZipFile.OpenRead(ZipPath(entry));
+        return ReadBytes(zip, rel);
+    }
+
+    private static byte[] ReadBytes(ZipArchive zip, string rel) {
+        rel = (rel ?? string.Empty).Replace('\\', '/');
+        if (!O5cpPackage.IsAllowedPath(rel, out _)) {
+            return null;
+        }
         var zipEntry = zip.GetEntry(rel);
         if (zipEntry == null) {
             return null;
@@ -123,9 +138,20 @@ public static class PackageStore {
             throw new InvalidDataException("package entry expands beyond the safety limit");
         }
         using var stream = zipEntry.Open();
-        using var buffer = new MemoryStream();
-        stream.CopyTo(buffer);
-        return buffer.ToArray();
+        byte[] data = new byte[zipEntry.Length];
+        int read = 0;
+        while (read < data.Length) {
+            int n = stream.Read(data, read, data.Length - read);
+            if (n <= 0) {
+                break;
+            }
+            read += n;
+        }
+        // The size above is only what the file claims.
+        if (read < data.Length || stream.ReadByte() >= 0) {
+            throw new InvalidDataException($"package entry isn't the size it says: {rel}");
+        }
+        return data;
     }
 
     public static string TempCachePath(PackageEntry entry, string rel) =>
@@ -133,9 +159,19 @@ public static class PackageStore {
             (rel ?? string.Empty).Replace('/', Path.DirectorySeparatorChar));
 
     public static string GetPackageFile(PackageEntry entry, string rel) {
-        if (entry == null) {
-            return null;
+        string temp = entry == null ? null : SafeTempPath(entry, rel);
+        if (temp != null && !File.Exists(temp)) {
+            byte[] data = GetPackageBytes(entry, rel);
+            if (data == null) {
+                return null;
+            }
+            WriteTemp(temp, data);
         }
+        return temp;
+    }
+
+    // Null for a path that isn't allowed.
+    private static string SafeTempPath(PackageEntry entry, string rel) {
         rel = (rel ?? string.Empty).Replace('\\', '/');
         if (!O5cpPackage.IsAllowedPath(rel, out _)) {
             return null;
@@ -143,18 +179,18 @@ public static class PackageStore {
         string temp = TempCachePath(entry, rel);
         // Belt and braces: the file must land inside this package's temp folder.
         string root = Path.GetFullPath(TempCachePath(entry, string.Empty)).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
-        if (!Path.GetFullPath(temp).StartsWith(root, StringComparison.OrdinalIgnoreCase)) {
-            return null;
-        }
-        if (!File.Exists(temp)) {
-            byte[] data = GetPackageBytes(entry, rel);
-            if (data == null) {
-                return null;
-            }
-            Directory.CreateDirectory(Path.GetDirectoryName(temp));
-            File.WriteAllBytes(temp, data);
-        }
-        return temp;
+        return Path.GetFullPath(temp).StartsWith(root, StringComparison.OrdinalIgnoreCase) ? temp : null;
+    }
+
+    private static void WriteTemp(string temp, byte[] data) {
+        Directory.CreateDirectory(Path.GetDirectoryName(temp));
+        File.WriteAllBytes(temp, data);
+    }
+
+    // A file left half-written has another length.
+    private static bool HasLength(string path, long length) {
+        var file = new FileInfo(path);
+        return file.Exists && file.Length == length;
     }
 
     public sealed class StagedPackage : IDisposable {
@@ -164,6 +200,8 @@ public static class PackageStore {
         public string Hash = string.Empty;
         public string FileName = string.Empty;
         public List<string> Warnings = [];
+        // The file as it was when FileHash was taken.
+        internal (long Length, DateTime Written) Stamp;
 
         public void Dispose() {
         }
@@ -210,21 +248,28 @@ public static class PackageStore {
             return null;
         }
         string fileHash;
+        var stamp = StampOf(o5cpPath);
+        FileStream stream = null;
         try {
-            using var stream = File.OpenRead(o5cpPath);
+            stream = File.OpenRead(o5cpPath);
             fileHash = O5cpPackage.ComputeSha256(stream);
         } catch (Exception e) {
             warnings.Add($"bad package: {e.Message}");
             MainCore.Log.Err($"[{nameof(PackageStore)}] Hash failed: {e.Message}");
+            stream?.Dispose();
             return null;
         }
         string text;
         try {
-            text = ReadZipText(o5cpPath, O5cpFormat.ManifestFile);
+            stream.Position = 0;
+            using var zip = new ZipArchive(stream, ZipArchiveMode.Read);
+            text = ReadText(zip, O5cpFormat.ManifestFile);
         } catch (Exception e) {
             warnings.Add($"bad package: {e.Message}");
             MainCore.Log.Err($"[{nameof(PackageStore)}] Extract failed: {e.Message}");
             return null;
+        } finally {
+            stream.Dispose();
         }
         if (text == null) {
             warnings.Add("package has no manifest.json");
@@ -250,6 +295,7 @@ public static class PackageStore {
             Manifest = manifest,
             FileHash = fileHash,
             Hash = fileHash[..7],
+            Stamp = stamp,
             FileName = O5cpPackage.SanitizeSegment(name, ".o5cp"),
         };
         staged.Warnings.AddRange(warnings);
@@ -258,6 +304,11 @@ public static class PackageStore {
             staged.Warnings.Add($"made for a newer Overlayer (pkg {manifest.Package.AppVersion}, min {manifest.Package.MinAppVersion}). Loading anyway.");
         }
         return staged;
+    }
+
+    private static (long, DateTime) StampOf(string path) {
+        var file = new FileInfo(path);
+        return file.Exists ? (file.Length, file.LastWriteTimeUtc) : default;
     }
 
     public static PackageEntry FindByHash(string hash) =>
@@ -296,9 +347,16 @@ public static class PackageStore {
             return live;
         }
         string dir = Path.Combine(MainCore.Paths.PackagesPath, staged.Hash);
+        string knownHash;
         try {
             Directory.CreateDirectory(dir);
-            File.Copy(staged.SourcePath, Path.Combine(dir, staged.FileName), overwrite: true);
+            string copy = Path.Combine(dir, staged.FileName);
+            File.Copy(staged.SourcePath, copy, overwrite: true);
+            // Staging and installing can be a while apart: a file touched since is hashed again
+            // (and refused when it's not the one that was staged).
+            knownHash = StampOf(staged.SourcePath) == staged.Stamp && HasLength(copy, staged.Stamp.Length)
+                ? staged.FileHash
+                : null;
         } catch (Exception e) {
             warnings.Add($"install failed: {e.Message}");
             MainCore.Log.Err($"[{nameof(PackageStore)}] Copy failed: {e.Message}");
@@ -310,7 +368,7 @@ public static class PackageStore {
         });
         PackageEntry entry;
         try {
-            entry = LoadInstalled(dir);
+            entry = LoadInstalled(dir, knownHash);
         } catch (Exception e) {
             MainCore.Log.Err($"[{nameof(PackageStore)}] Package load failed: {e.Message}");
             warnings.Add($"package failed to load: {e.Message}");
@@ -413,19 +471,30 @@ public static class PackageStore {
         return warnings;
     }
 
-    private static PackageEntry LoadInstalled(string dir) {
+    // The package file is opened once here, for its hash and everything read out of it.
+    private static PackageEntry LoadInstalled(string dir, string knownHash = null) {
         string zipPath = Directory.GetFiles(dir, "*.o5cp").OrderBy(Path.GetFileName).FirstOrDefault();
         if (zipPath == null) {
             return null;
         }
-        string fullSha;
+        FileStream stream;
         try {
-            using var stream = File.OpenRead(zipPath);
-            fullSha = O5cpPackage.ComputeSha256(stream);
+            stream = File.OpenRead(zipPath);
         } catch {
             return null;
         }
-        string text = ReadZipText(zipPath, O5cpFormat.ManifestFile);
+        using var file = stream;
+        string fullSha = knownHash;
+        if (fullSha == null) {
+            try {
+                fullSha = O5cpPackage.ComputeSha256(stream);
+                stream.Position = 0;
+            } catch {
+                return null;
+            }
+        }
+        using var zip = new ZipArchive(stream, ZipArchiveMode.Read);
+        string text = ReadText(zip, O5cpFormat.ManifestFile);
         if (text == null) {
             return null;
         }
@@ -447,13 +516,13 @@ public static class PackageStore {
             Manifest = manifest,
             Enabled = state.Enabled,
         };
-        LoadThumbnail(entry);
+        LoadThumbnail(entry, zip);
         // At startup modules aren't up yet: RecheckModules does it then.
         if (modulesReady) {
             CheckModules(entry);
         }
         if (entry.Enabled) {
-            if (!EnsureLoaded(entry, out var loadWarnings)) {
+            if (!EnsureLoaded(entry, zip, out var loadWarnings)) {
                 entry.Enabled = false;
                 entry.Warnings.AddRange(loadWarnings);
                 entry.Warnings.Insert(0, "package failed to load (disabled)");
@@ -472,7 +541,10 @@ public static class PackageStore {
         return entry;
     }
 
-    public static bool EnsureLoaded(PackageEntry entry, out List<string> warnings) {
+    public static bool EnsureLoaded(PackageEntry entry, out List<string> warnings) => EnsureLoaded(entry, null, out warnings);
+
+    // zip: the package file when it's open already.
+    private static bool EnsureLoaded(PackageEntry entry, ZipArchive zip, out List<string> warnings) {
         warnings = [];
         if (entry == null) {
             return false;
@@ -481,10 +553,12 @@ public static class PackageStore {
             return true;
         }
         string prefix = KeyPrefix(entry.Id);
+        ZipArchive opened = null;
         try {
-            LoadEntryResources(entry, prefix, warnings);
-            InstallScripts(entry, warnings);
-            byte[] canvasBytes = GetPackageBytes(entry, entry.Manifest.CanvasFile);
+            zip ??= opened = ZipFile.OpenRead(ZipPath(entry));
+            LoadEntryResources(entry, zip, prefix, warnings);
+            InstallScripts(entry, zip, warnings);
+            byte[] canvasBytes = ReadBytes(zip, entry.Manifest.CanvasFile);
             if (canvasBytes == null) {
                 warnings.Add($"canvas file missing: {entry.Manifest.CanvasFile}");
                 UnloadHeavy(entry);
@@ -545,6 +619,8 @@ public static class PackageStore {
             } catch {
             }
             return false;
+        } finally {
+            opened?.Dispose();
         }
     }
 
@@ -577,12 +653,19 @@ public static class PackageStore {
         }
     }
 
-    private static void LoadEntryResources(PackageEntry entry, string prefix, List<string> warnings) {
+    private static void LoadEntryResources(PackageEntry entry, ZipArchive zip, string prefix, List<string> warnings) {
         var manifest = entry.Manifest;
         foreach (var font in manifest.Fonts) {
             string key = prefix + font.Key;
-            string path = GetPackageFile(entry, font.File);
-            if (path == null || !File.Exists(path)) {
+            // Fonts can only be loaded from a file.
+            string path = SafeTempPath(entry, font.File);
+            var zipEntry = path == null ? null : zip.GetEntry(font.File.Replace('\\', '/'));
+            byte[] extracted = null;
+            if (zipEntry != null && !HasLength(path, zipEntry.Length)) {
+                extracted = ReadBytes(zip, font.File);
+                WriteTemp(path, extracted);
+            }
+            if (zipEntry == null) {
                 warnings.Add($"font file missing: {font.File}");
                 continue;
             }
@@ -592,23 +675,27 @@ public static class PackageStore {
                 warnings.Add($"font load failed ({result}): {font.Key}");
                 continue;
             }
-            VerifyHash(path, font.Sha256, $"font {font.Key}", warnings);
+            VerifyHash(() => extracted != null ? O5cpPackage.ComputeSha256(extracted) : HashFile(path), font.Sha256, $"font {font.Key}", warnings);
         }
         foreach (var texture in manifest.Textures) {
             string key = prefix + texture.Key;
-            string path = GetPackageFile(entry, texture.File);
-            if (path == null || !File.Exists(path)) {
+            string path = SafeTempPath(entry, texture.File);
+            byte[] data = path == null ? null : ReadBytes(zip, texture.File);
+            if (data == null) {
                 warnings.Add($"texture file missing: {texture.File}");
                 continue;
             }
-            byte[] data = File.ReadAllBytes(path);
+            // Only for exporting: that goes by the texture's path.
+            if (!HasLength(path, data.Length)) {
+                WriteTemp(path, data);
+            }
             UserResourceManager.T2D.Remove(key);
             var result = UserResourceManager.T2D.LoadData(key, path, data, texture.MipChain, texture.Linear);
             if (result != UserTexture2D.Result.Success) {
                 warnings.Add($"texture load failed ({result}): {texture.Key}");
                 continue;
             }
-            VerifyHash(path, texture.Sha256, $"texture {texture.Key}", warnings);
+            VerifyHash(() => O5cpPackage.ComputeSha256(data), texture.Sha256, $"texture {texture.Key}", warnings);
             if (!string.IsNullOrEmpty(texture.Folder)) {
                 UserResourceManager.Config.Data.ImageFolders[key] = texture.Folder;
             }
@@ -660,7 +747,7 @@ public static class PackageStore {
         }
     }
 
-    private static void InstallScripts(PackageEntry entry, List<string> warnings) {
+    private static void InstallScripts(PackageEntry entry, ZipArchive zip, List<string> warnings) {
         if (entry.Manifest.Scripts.Count == 0 || MainCore.V8 == null) {
             return;
         }
@@ -671,7 +758,7 @@ public static class PackageStore {
         Directory.CreateDirectory(scriptDir);
         var state = ReadStateFile(entry.Dir);
         foreach (var script in entry.Manifest.Scripts) {
-            byte[] data = GetPackageBytes(entry, script.File);
+            byte[] data = ReadBytes(zip, script.File);
             if (data == null) {
                 warnings.Add($"script file missing: {script.File}");
                 continue;
@@ -680,7 +767,9 @@ public static class PackageStore {
                 Path.GetFileNameWithoutExtension(script.OriginalName), ".js")}";
             string dest = Path.Combine(scriptDir, destName);
             try {
-                File.WriteAllBytes(dest, data);
+                if (!HasLength(dest, data.Length) || HashFile(dest) != O5cpPackage.ComputeSha256(data)) {
+                    File.WriteAllBytes(dest, data);
+                }
             } catch (Exception e) {
                 warnings.Add($"script install failed: {script.OriginalName} ({e.Message})");
                 continue;
@@ -736,11 +825,11 @@ public static class PackageStore {
         }
     }
 
-    private static void LoadThumbnail(PackageEntry entry) {
+    private static void LoadThumbnail(PackageEntry entry, ZipArchive zip) {
         if (string.IsNullOrEmpty(entry.Manifest.ThumbnailFile)) {
             return;
         }
-        byte[] bytes = GetPackageBytes(entry, entry.Manifest.ThumbnailFile);
+        byte[] bytes = ReadBytes(zip, entry.Manifest.ThumbnailFile);
         if (bytes == null || bytes.Length == 0) {
             return;
         }
@@ -858,7 +947,11 @@ public static class PackageStore {
         }
     }
 
-    private static void SweepOrphanScripts() {
+    private static HashSet<string> InstalledScriptFiles(IEnumerable<string> dirs, Func<string, bool> counts) =>
+        new(dirs.Where(counts).SelectMany(d => ReadStateFile(d).InstalledScripts).Select(s => s.File), StringComparer.OrdinalIgnoreCase);
+
+    // unload: the engine may have picked them up already.
+    private static void SweepOrphanScripts(HashSet<string> keep, bool unload) {
         string scriptDir;
         try {
             scriptDir = MainCore.V8?.ScriptFolderPath;
@@ -870,10 +963,13 @@ public static class PackageStore {
         }
         foreach (string file in Directory.GetFiles(scriptDir, "pkg_*.js")) {
             try {
-                if (!O5cpFormat.IsPackageScript(file)) {
+                if (!O5cpFormat.IsPackageScript(file) || keep.Contains(Path.GetFileName(file))) {
                     continue;
                 }
                 File.Delete(file);
+                if (unload) {
+                    MainCore.V8.UnloadScriptFile(file);
+                }
             } catch {
             }
         }
@@ -931,12 +1027,12 @@ public static class PackageStore {
     private static bool WasExcluded(List<O5cpExcludedEntry> excluded, string key) =>
         excluded.Any(e => e.Key == key);
 
-    private static void VerifyHash(string path, string expected, string label, List<string> warnings) {
+    private static void VerifyHash(Func<string> hash, string expected, string label, List<string> warnings) {
         if (string.IsNullOrEmpty(expected)) {
             return;
         }
         try {
-            if (HashFile(path) != expected.ToLowerInvariant()) {
+            if (hash() != expected.ToLowerInvariant()) {
                 warnings.Add($"{label} hash mismatch (file changed?)");
             }
         } catch {

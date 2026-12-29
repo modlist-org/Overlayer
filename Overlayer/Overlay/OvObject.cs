@@ -35,9 +35,13 @@ public sealed class OvObject : ISettingsFile {
     private int _hasAnyFxVersion = -1;
     private int _hasAnyFxFrame;
     private OvObjectSettings _hasAnyFxConfig;
+    private const int FxCheckFrames = 60;
+    private static int _nextFxCheck;
+    private readonly int _fxCheckOffset = _nextFxCheck++ % FxCheckFrames;
 
     // Walking every settings value is ~300 calls; recompute only when an Fx
-    // flag changed, the config was swapped, or (safety net) once a second.
+    // flag changed, the config was swapped, or (safety net) once a second,
+    // each object in a frame of its own.
     public bool HasAnyFx {
         get {
             var config = Config;
@@ -47,7 +51,8 @@ public sealed class OvObject : ISettingsFile {
             int version = FxValue.FxVersion;
             int frame = Time.frameCount;
             if (version != _hasAnyFxVersion || !ReferenceEquals(config, _hasAnyFxConfig)
-                || frame - _hasAnyFxFrame >= 60 || frame < _hasAnyFxFrame) {
+                || (frame + _fxCheckOffset) % FxCheckFrames == 0 && frame != _hasAnyFxFrame
+                || frame - _hasAnyFxFrame > FxCheckFrames || frame < _hasAnyFxFrame) {
                 _hasAnyFx = config.HasAnyFx;
                 _hasAnyFxVersion = version;
                 _hasAnyFxConfig = config;
@@ -62,6 +67,8 @@ public sealed class OvObject : ISettingsFile {
     private bool _lastHasRectMask2D;
     private bool _lastRectMask2DEnabled;
     private string _lastText;
+    private RectMask2D _rectMask;
+    private Vector2 _layoutTextSize;
 
     public OvObject() : this(false) {
     }
@@ -103,6 +110,7 @@ public sealed class OvObject : ISettingsFile {
     }
 
     public void ApplyConfig() {
+        bool wasEnabled = _lastEnabled;
         _lastName = Config.Name.Value;
         _lastEnabled = Config.Enabled.Value;
         GameObject.name = _lastName;
@@ -111,19 +119,12 @@ public sealed class OvObject : ISettingsFile {
         Config.CanvasGroupConfig?.ToUnity(GameObject);
         Config.TransformConfig?.ToUnity(GameObject);
         if (Config.TextConfig != null) {
-            var tmp = GameObject.GetComponent<TextMeshProUGUI>();
-            if (tmp != null) {
-                TMP_FontAsset font = TextFontProvider.Current;
-                if (font != null) {
-                    tmp.font = font;
-                }
-            }
-
-            Config.TextConfig.ToUnity(GameObject);
+            // The text engine writes the text; TextConfig.Text only holds that of old files.
             Config.TextEngineConfig ??= OvTextSettings.FromLegacy(Config.TextConfig.Text.Value);
+            Config.TextConfig.ToUnity(GameObject, includeText: false);
             _lastText = Config.TextEngineConfig.Text.Value;
-            TextUpdater?.SetText(_lastText);
             if (TextUpdater?.Engine != null) TextUpdater.Engine.LocalTags = Config.TextEngineConfig.Text.LocalTags;
+            TextUpdater?.SetText(_lastText);
         }
         Config.MovingManConfig?.ToUnity(GameObject);
         Config.ColorRangeConfig?.ToUnity(GameObject);
@@ -155,6 +156,9 @@ public sealed class OvObject : ISettingsFile {
         ApplyIfAvailable<Light>(Config.LightConfig);
         _lastHasRectMask2D = Config.HasRectMask2D.Value;
         _lastRectMask2DEnabled = Config.RectMask2DEnabled.Value;
+        if (_lastEnabled && !wasEnabled) {
+            RefreshChildren(resumed: true);
+        }
     }
 
     private void ApplyIfAvailable<T>(IO.UnityComponent.UnityComponentSettingsBase cfg) where T : Component {
@@ -169,14 +173,27 @@ public sealed class OvObject : ISettingsFile {
         }
     }
 
-    public void RefreshFx() {
-        if (GameObject == null) {
+    public void RefreshFx() => RefreshFx(resumed: false);
+
+    // resumed: this object was not shown until now, so its text is from before as well.
+    internal void RefreshFx(bool resumed) {
+        if (GameObject == null || Config == null) {
             return;
         }
 
+        // Nothing below a disabled object shows, so only what may enable it again runs.
+        if (!Config.Enabled.Value) {
+            if (_lastEnabled) {
+                _lastEnabled = false;
+                GameObject.SetActive(false);
+            }
+            return;
+        }
+        bool enabling = !_lastEnabled;
+        resumed |= enabling;
+
         if (HasAnyFx) {
             if (FxUtil.Changed(ref _lastName, Config.Name.Value)) GameObject.name = _lastName;
-            if (FxUtil.Changed(ref _lastEnabled, Config.Enabled.Value)) GameObject.SetActive(_lastEnabled);
             Config.RectTransformConfig?.RefreshFx(GameObject);
             Config.CanvasGroupConfig?.RefreshFx(GameObject);
             Config.TransformConfig?.RefreshFx(GameObject);
@@ -191,8 +208,8 @@ public sealed class OvObject : ISettingsFile {
             Config.HorizontalLayoutGroupConfig?.RefreshFx(GameObject);
             Config.VerticalLayoutGroupConfig?.RefreshFx(GameObject);
             Config.GridLayoutGroupConfig?.RefreshFx(GameObject);
-    #if !IL2CPP
-        Config.GraphConfig?.RefreshFx(GameObject);
+#if !IL2CPP
+            Config.GraphConfig?.RefreshFx(GameObject);
 #endif
             Config.RainConfig?.RefreshFx(GameObject);
             Config.ImageConfig?.RefreshFx(GameObject);
@@ -216,18 +233,28 @@ public sealed class OvObject : ISettingsFile {
             if (rectMaskChanged) {
                 ApplyComponent();
                 ApplyConfig();
-            } else if (Config.HasRectMask2D.Value) {
-                var rectMask = GameObject.GetComponent<RectMask2D>();
-                if (rectMask != null) {
-                    if (FxUtil.Changed(ref _lastRectMask2DEnabled, Config.RectMask2DEnabled.Value)) rectMask.enabled = _lastRectMask2DEnabled;
-                }
+            } else if (_lastHasRectMask2D && _rectMask != null) {
+                if (FxUtil.Changed(ref _lastRectMask2DEnabled, Config.RectMask2DEnabled.Value)) _rectMask.enabled = _lastRectMask2DEnabled;
             }
+        }
+        if (resumed) {
+            TextUpdater?.RenderNow();
         }
 
         // Child Fx values must continue ticking even when this object's own
         // settings have no Fx. Otherwise Fx-enabled descendants never update.
+        RefreshChildren(resumed);
+
+        // Last, so it never shows with the values from before.
+        if (enabling) {
+            _lastEnabled = true;
+            GameObject.SetActive(true);
+        }
+    }
+
+    private void RefreshChildren(bool resumed) {
         foreach (var child in Children) {
-            child?.RefreshFx();
+            child?.RefreshFx(resumed);
         }
     }
 
@@ -294,10 +321,14 @@ public sealed class OvObject : ISettingsFile {
         EnsureComponent<Image>(Config.ImageConfig != null);
         EnsureComponent<ContentSizeFitter>(Config.ContentSizeFitterConfig != null);
         EnsureComponent<Mask>(Config.MaskConfig != null);
+        // An outline is a shadow too, and ShadowSettings takes the first one: the outline is made again below.
+        if (Config.ShadowConfig != null && FindExact<Shadow>() == null && FindExact<Outline>() is { } outline) {
+            Object.DestroyImmediate(outline);
+        }
         EnsureComponent<Shadow>(Config.ShadowConfig != null);
 
-        var rectMask = EnsureComponent<RectMask2D>(Config.HasRectMask2D.Value);
-        rectMask?.enabled = Config.RectMask2DEnabled.Value;
+        _rectMask = EnsureComponent<RectMask2D>(Config.HasRectMask2D.Value);
+        _rectMask?.enabled = Config.RectMask2DEnabled.Value;
 
         EnsureComponent<Outline>(Config.OutlineConfig != null);
 
@@ -317,6 +348,34 @@ public sealed class OvObject : ISettingsFile {
 
 #if ML && IL2CPP
     private static readonly HashSet<Type> _injectedComponents = [];
+#endif
+
+    // GetComponent also finds derived types: asking for a Shadow may give the Outline.
+    private T FindExact<T>() where T : Component {
+#if ML && IL2CPP
+        // Stripped from the game; see EnsureComponent.
+        if (Il2CppInterop.Runtime.Il2CppClassPointerStore<T>.NativeClassPtr == IntPtr.Zero) {
+            return null;
+        }
+#endif
+        var first = GameObject.GetComponent<T>();
+        if (first == null || IsExact(first)) {
+            return first;
+        }
+        foreach (var other in GameObject.GetComponents<T>()) {
+            if (IsExact(other)) {
+                return other;
+            }
+        }
+        return null;
+    }
+
+#if ML && IL2CPP
+    // The wrapper's .NET type is only what was asked for.
+    private static bool IsExact<T>(T component) where T : Component =>
+        component.ObjectClass == Il2CppInterop.Runtime.Il2CppClassPointerStore<T>.NativeClassPtr;
+#else
+    private static bool IsExact<T>(T component) where T : Component => component.GetType() == typeof(T);
 #endif
 
     private T EnsureComponent<T>(bool enabled) where T : Component {
@@ -349,7 +408,7 @@ public sealed class OvObject : ISettingsFile {
         }
 #endif
 
-        T comp = GameObject.GetComponent<T>();
+        T comp = FindExact<T>();
 
         if (!enabled) {
             if (comp != null) {
@@ -489,14 +548,39 @@ public sealed class OvObject : ISettingsFile {
         }
     }
 
-    internal void RebuildLayout() {
+    private bool HasLayout => RectTransform != null
+        && (Config.HorizontalLayoutGroupConfig != null || Config.VerticalLayoutGroupConfig != null
+            || Config.GridLayoutGroupConfig != null || Config.ContentSizeFitterConfig != null);
+
+    /// <summary>
+    /// Rebuilds the layouts in this tree, inner ones first, whose contents changed size since the last time,
+    /// or all of them. Returns whether the contents changed.
+    /// </summary>
+    internal bool RebuildLayout(bool all, bool inLayout, ref bool rebuilt) {
+        // Unity rebuilds what is enabled later by itself.
+        if (GameObject == null || !_lastEnabled) {
+            return false;
+        }
+        bool layout = HasLayout;
+        inLayout |= layout;
+        bool changed = all;
         foreach (var child in Children) {
-            child.RebuildLayout();
+            changed |= child.RebuildLayout(all, inLayout, ref rebuilt);
         }
 
-        if (RectTransform != null) {
-            LayoutRebuilder.ForceRebuildLayoutImmediate(RectTransform);
+        var text = TextUpdater != null ? TextUpdater.Tmp : null;
+        if (text != null && Config.TextConfig != null) {
+            changed |= Config.TextConfig.ApplyLateFont(text);
+            if (inLayout) {
+                changed |= FxUtil.Changed(ref _layoutTextSize, new Vector2(text.preferredWidth, text.preferredHeight));
+            }
         }
+
+        if (layout && changed) {
+            LayoutRebuilder.ForceRebuildLayoutImmediate(RectTransform);
+            rebuilt = true;
+        }
+        return changed;
     }
 
     public void Dispose() {
@@ -543,9 +627,21 @@ public sealed class OvObject : ISettingsFile {
         }
 
         public void SetText(string text) {
-            // Settings were just applied, which writes Tmp.text.
-            lastText = null;
-            Engine.Text = text ?? string.Empty;
+            text ??= string.Empty;
+            bool changed = Engine.Text != text;
+            Engine.Text = text;
+            // The layout that follows needs the text. While it compiles, the one from before stays.
+            if (lastText == null || changed && Engine.State != TextEngineState.Compiling) {
+                RenderNow();
+            }
+        }
+
+        /// <summary>Shows the current text now instead of at this frame's <see cref="Update"/>.</summary>
+        internal void RenderNow() {
+            if (Tmp != null && Engine != null) {
+                lastRenderedFrame = Time.frameCount;
+                Apply(Engine.Get());
+            }
         }
 
         internal void Flush() {
@@ -628,6 +724,19 @@ public sealed class OvObject : ISettingsFile {
         public void OnDestroy() {
             Engine?.Dispose();
             AllUpdaters.RemoveAll(wr => !wr.TryGetTarget(out var u) || u == this);
+        }
+
+        private static int recompileRequested;
+
+        /// <summary><see cref="RecompileAll"/> at the next frame, once for all requests until then. Safe on any thread.</summary>
+        internal static void RequestRecompileAll() {
+            if (Interlocked.Exchange(ref recompileRequested, 1) == 0) {
+                Async.MainThread.Enqueue(static () => {
+                    // Reset first: a request from now on may be about tags this run misses.
+                    Interlocked.Exchange(ref recompileRequested, 0);
+                    RecompileAll();
+                });
+            }
         }
 
         public static void RecompileAll() {

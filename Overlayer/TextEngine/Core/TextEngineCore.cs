@@ -16,7 +16,9 @@ public sealed class TextEngineCore : IDisposable {
     private bool disposed;
     private volatile string text = string.Empty;
     private volatile TextEngineState state;
+    // Stays in use while its replacement compiles.
     private CompiledTextSnapshot current;
+    private long currentBindings;
     private CompileDiagnostic? engineDiagnostic;
 
     public string Text {
@@ -78,7 +80,7 @@ public sealed class TextEngineCore : IDisposable {
         engineDiagnostic = null;
         long generation = ++compileGeneration;
         string source = text;
-        // Nothing to compile. An Fx may set another text every frame, which must not show the loading text.
+        // Nothing to compile. An Fx may set another text every frame, which must not lag behind.
         if (source.IndexOf('{') < 0) {
             var previous = current;
             current = new CompiledTextSnapshot(source, [], new TextRenderPlan(source, []));
@@ -125,6 +127,7 @@ public sealed class TextEngineCore : IDisposable {
                 }
                 previous = current;
                 current = candidate;
+                currentBindings = bindingGeneration;
                 candidate = null; // Ownership transferred to the published generation.
                 state = TextEngineState.Ready;
             }
@@ -182,11 +185,21 @@ public sealed class TextEngineCore : IDisposable {
         lock (_lock) {
             status = state;
             source = text;
-            if (status != TextEngineState.Ready || current == null) return null;
+            if (current == null) return null;
+            // The script engine may have been replaced, which leaves the old functions without one.
+            if (status == TextEngineState.Compiling && current.JsCalls.Length > 0
+                && currentBindings != TagCache.Instance.Generation) return null;
             current.Retain();
             return current;
         }
     }
+
+    // While compiling, the text from before stays; only a text that never had one shows that it loads.
+    private string WithoutSnapshot(TextEngineState status, string source) => status switch {
+        TextEngineState.Compiling => lastText ?? LoadingText(),
+        TextEngineState.Error => lastText = source,
+        _ => source,
+    };
 
     private static void Evaluate(CompiledTextSnapshot snapshot, Span<string> replacements, JsBatch batch, int jsBase) {
         // Never deduplicate calls: JS tags may be stateful, including two uses
@@ -216,9 +229,9 @@ public sealed class TextEngineCore : IDisposable {
 
     private string End(CompiledTextSnapshot snapshot, JsBatch batch, int jsBase, TextEngineState status, string source) {
         lock (renderLock) {
-            if (snapshot == null) return status == TextEngineState.Compiling ? LoadingText() : source;
+            if (snapshot == null) return WithoutSnapshot(status, source);
             try {
-                if (snapshot.Segments.Length == 0) return snapshot.Text;
+                if (snapshot.Segments.Length == 0) return lastText = snapshot.Text;
                 if (memoIdentity != snapshot.Identity) {
                     memoIdentity = snapshot.Identity;
                     memoReplacements = new string[snapshot.Segments.Length];
@@ -229,13 +242,13 @@ public sealed class TextEngineCore : IDisposable {
                 bool same = memoResult != null;
                 for (int i = 0; same && i < scratchReplacements.Length; i++)
                     same = string.Equals(scratchReplacements[i], memoReplacements[i], StringComparison.Ordinal);
-                if (same) return memoResult;
+                if (same) return lastText = memoResult;
 
                 int needed = snapshot.Plan.OutputLength(scratchReplacements);
-                if (charBuffer.Length < needed) charBuffer = new char[Math.Max(needed, charBuffer.Length * 2)];
+                if (charBuffer.Length < needed) charBuffer = new char[Math.Max(needed, Math.Max(64, charBuffer.Length * 2))];
                 int written = snapshot.Plan.Compose(scratchReplacements, charBuffer);
                 (memoReplacements, scratchReplacements) = (scratchReplacements, memoReplacements);
-                return memoResult = new string(charBuffer, 0, written);
+                return lastText = memoResult = new string(charBuffer, 0, written);
             } finally { snapshot.Release(); }
         }
     }
@@ -300,7 +313,7 @@ public sealed class TextEngineCore : IDisposable {
         lock (renderLock) {
             var snapshot = Acquire(out var status, out string source);
             if (snapshot == null) {
-                string fallback = status == TextEngineState.Compiling ? LoadingText() : source;
+                string fallback = WithoutSnapshot(status, source);
                 int length = Math.Min(fallback.Length, destination.Length);
                 fallback.AsSpan(0, length).CopyTo(destination);
                 return length;
@@ -326,11 +339,12 @@ public sealed class TextEngineCore : IDisposable {
     }
 
     private JsBatch localBatch;
-    private char[] charBuffer = new char[512];
+    private char[] charBuffer = [];
     private object memoIdentity;
     private string[] memoReplacements;
     private string[] scratchReplacements;
     private string memoResult;
+    private string lastText;
     private static readonly long FrameIntervalTicks = TimeSpan.FromMilliseconds(80).Ticks;
     private static readonly string[] LoadingFrames = [".", "..", "..."];
 

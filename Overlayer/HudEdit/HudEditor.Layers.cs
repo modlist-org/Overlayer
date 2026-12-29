@@ -36,7 +36,8 @@ internal static partial class HudEditor {
     private static UIScrollController layersScroller;
     private static CanvasGroup layersGroup;
     private static bool layersDirty = true;
-    private static string layersSignature;
+    // What the rows and their highlight were last made from.
+    private static ulong layersHash, layersSelectionHash;
     // Groups start folded; these were opened by hand. The way down to a selected object opens by itself.
     private static readonly HashSet<OvObject> openedObjects = [];
     private static readonly HashSet<OvCanvas> foldedCanvases = [];
@@ -47,6 +48,8 @@ internal static partial class HudEditor {
         public OvCanvas Canvas;
         public OvObject Object; // null for a canvas row
         public float TextLeft;
+        // Everything the row shows; a row whose content is the same is kept.
+        public ulong Content;
     }
 
     private static readonly List<LayerRow> layerRows = [];
@@ -135,80 +138,177 @@ internal static partial class HudEditor {
         layersButton.UpdateVisual(true);
     }
 
-    // The structure as text: rebuild the rows only when it really changed.
-    private static string LayersSignature() {
-        var sb = new System.Text.StringBuilder();
-        void Walk(OvObject o, int depth) {
-            sb.Append(depth).Append(o.GetHashCode()).Append(o.Config.Name.Value).Append(o.Config.Enabled.Value ? '1' : '0').Append('|');
-            foreach (var c in o.Children) {
-                Walk(c, depth + 1);
-            }
-        }
+    // The tree as a number (no garbage, it runs every frame): the rows are gone through again only
+    // when it changes. Names and visibility are read as values, so ones from an expression count.
+    private static ulong LayersHash() {
+        ulong h = 14695981039346656037UL;
         foreach (var canvas in OverlayCore.Canvases) {
             if (canvas == null) {
                 continue;
             }
-            sb.Append('#').Append(canvas.Config.Name.Value);
+            HudElement.Mix(ref h, HudElement.Id(canvas));
+            HudElement.Mix(ref h, canvas.Config.Name.Value?.GetHashCode() ?? 0);
+            HudElement.Mix(ref h, canvas.Config.Enabled.Value ? 1 : 0);
+            HudElement.Mix(ref h, canvas.OvObjects.Count);
             foreach (var o in canvas.OvObjects) {
-                Walk(o, 0);
+                AddLayer(ref h, o);
             }
         }
-        sb.Append(MainCore.Conf.HudLocked.Value?.Count ?? 0);
-        // Selecting inside a folded group opens the way to it.
-        foreach (var e in selection) {
-            sb.Append('s').Append(e.Object.GetHashCode());
+        HudElement.Mix(ref h, MainCore.Conf.HudLocked.Value?.Count ?? 0);
+        return h;
+    }
+
+    private static void AddLayer(ref ulong h, OvObject o) {
+        HudElement.Mix(ref h, HudElement.Id(o));
+        HudElement.Mix(ref h, o.Config.Name.Value?.GetHashCode() ?? 0);
+        HudElement.Mix(ref h, o.Config.Enabled.Value ? 1 : 0);
+        HudElement.Mix(ref h, o.Children.Count);
+        foreach (var c in o.Children) {
+            AddLayer(ref h, c);
         }
-        return sb.ToString();
+    }
+
+    private static ulong LayersSelectionHash() {
+        ulong h = 14695981039346656037UL;
+        foreach (var e in selection) {
+            HudElement.Mix(ref h, HudElement.Id(e.Object));
+        }
+        HudElement.Mix(ref h, selection.Count == 0 && selectedCanvas != null ? HudElement.Id(selectedCanvas) : 0);
+        return h;
     }
 
     private static void TickLayers() {
         if (layersPanel == null || !LayersShown || dragRow != null || renameField != null) {
             return;
         }
-        string sig = LayersSignature();
-        if (layersDirty || sig != layersSignature) {
-            layersSignature = sig;
-            layersDirty = false;
-            RebuildLayers();
-            ScrollToSelectedRow();
-        } else {
-            HighlightRows();
+        ulong hash = LayersHash();
+        ulong selected = LayersSelectionHash();
+        bool selectionChanged = selected != layersSelectionHash;
+        if (!layersDirty && !selectionChanged && hash == layersHash) {
+            return;
+        }
+        // Selecting inside a folded group opens the way to it, so that goes through the rows too.
+        bool scroll = layersDirty || selectionChanged;
+        layersHash = hash;
+        layersSelectionHash = selected;
+        layersDirty = false;
+        bool moved = RebuildLayers();
+        if (scroll || moved) {
+            ScrollToSelectedRow(moved || rowsMade);
         }
     }
 
-    private static void RebuildLayers() {
-        foreach (var row in layerRows) {
-            if (row.Rect != null) {
-                UnityEngine.Object.Destroy(row.Rect.gameObject);
+    // The rows from before, by what they show, and the ones of the list being made.
+    private static readonly Dictionary<object, LayerRow> oldRows = [];
+    private static readonly HashSet<OvObject> selectionPath = [];
+    // Some rows are new and have no place yet.
+    private static bool rowsMade;
+
+    /// <summary>
+    /// Brings the rows up to date: ones that still show the right thing stay (and are only
+    /// recolored), the rest are made again. True when rows were added, removed or moved.
+    /// </summary>
+    private static bool RebuildLayers() {
+        selectionPath.Clear();
+        foreach (var e in selection) {
+            for (var p = e.Object.Parent; p != null && selectionPath.Add(p); p = p.Parent) {
             }
         }
+        oldRows.Clear();
+        foreach (var row in layerRows) {
+            if (row.Rect != null) {
+                oldRows[(object)row.Object ?? row.Canvas] = row;
+            }
+        }
+        int before = layerRows.Count;
         layerRows.Clear();
+        rowsMade = false;
+        bool moved = false;
         foreach (var canvas in OverlayCore.Canvases) {
             if (canvas == null || HudElement.IsPackage(canvas)) {
                 continue;
             }
-            AddRow(canvas, null, 0);
+            moved |= PutRow(canvas, null, 0);
             if (foldedCanvases.Contains(canvas)) {
                 continue;
             }
             foreach (var obj in canvas.OvObjects) {
-                AddObjectRows(canvas, obj, 1);
+                moved |= PutObjectRows(canvas, obj, 1);
             }
         }
+        // What's left isn't shown any more. Destroying waits for the end of the frame, so take
+        // them out of the layout now.
+        foreach (var row in oldRows.Values) {
+            DropRow(row);
+        }
+        oldRows.Clear();
         HighlightRows();
+        return moved || layerRows.Count != before;
     }
 
-    private static bool IsFolded(OvObject obj) => obj.Children.Count > 0 && !openedObjects.Contains(obj)
-        && !selection.Any(e => IsAncestor(obj, e.Object));
+    private static void DropRow(LayerRow row) {
+        row.Rect.gameObject.SetActive(false);
+        row.Rect.SetAsLastSibling();
+        UnityEngine.Object.Destroy(row.Rect.gameObject);
+    }
 
-    private static void AddObjectRows(OvCanvas canvas, OvObject obj, int depth) {
-        AddRow(canvas, obj, depth);
+    // True when the row wasn't already at this place in the list.
+    private static bool PutRow(OvCanvas canvas, OvObject obj, int depth) {
+        object key = (object)obj ?? canvas;
+        ulong content = RowContent(canvas, obj, depth);
+        int index = layerRows.Count;
+        bool had = oldRows.TryGetValue(key, out var row);
+        int was = -1;
+        if (had) {
+            oldRows.Remove(key);
+            was = row.Rect.GetSiblingIndex();
+        }
+        if (had && row.Content == content) {
+            layerRows.Add(row);
+        } else {
+            if (had) {
+                DropRow(row);
+            }
+            AddRow(canvas, obj, depth);
+            row = layerRows[index];
+            row.Content = content;
+            rowsMade = true;
+        }
+        if (row.Rect.GetSiblingIndex() != index) {
+            row.Rect.SetSiblingIndex(index);
+        }
+        return was != index;
+    }
+
+    private static ulong RowContent(OvCanvas canvas, OvObject obj, int depth) {
+        ulong h = 14695981039346656037UL;
+        HudElement.Mix(ref h, HudElement.Id(canvas));
+        HudElement.Mix(ref h, depth);
+        if (obj == null) {
+            var enabled = canvas.Config.Enabled;
+            HudElement.Mix(ref h, canvas.Config.Name.Value?.GetHashCode() ?? 0);
+            HudElement.Mix(ref h, (enabled.Value ? 1 : 0) | (enabled.UseFx ? 2 : 0) | (enabled.StaticValue ? 4 : 0)
+                | (canvas.OvObjects.Count > 0 ? 8 : 0) | (foldedCanvases.Contains(canvas) ? 16 : 0) | (IsCurrentCanvas(canvas) ? 32 : 0));
+        } else {
+            HudElement.Mix(ref h, obj.Config.Name.Value?.GetHashCode() ?? 0);
+            HudElement.Mix(ref h, (obj.Config.Enabled.Value ? 1 : 0) | (obj.Children.Count > 0 ? 2 : 0) | (IsFolded(obj) ? 4 : 0)
+                | (MainCore.Conf.HudLocked.Value?.Count > 0 && IsUserLocked(canvas, obj) ? 8 : 0));
+        }
+        return h;
+    }
+
+    // selectionPath: the groups around what's selected.
+    private static bool IsFolded(OvObject obj) => obj.Children.Count > 0 && !openedObjects.Contains(obj) && !selectionPath.Contains(obj);
+
+    private static bool PutObjectRows(OvCanvas canvas, OvObject obj, int depth) {
+        bool moved = PutRow(canvas, obj, depth);
         if (IsFolded(obj)) {
-            return;
+            return moved;
         }
         foreach (var child in obj.Children) {
-            AddObjectRows(canvas, child, depth + 1);
+            moved |= PutObjectRows(canvas, child, depth + 1);
         }
+        return moved;
     }
 
     private static void AddRow(OvCanvas canvas, OvObject obj, int depth) {
@@ -350,14 +450,16 @@ internal static partial class HudEditor {
     }
 
     // Keep the (first) selected row in view after the list changed.
-    private static void ScrollToSelectedRow() {
+    private static void ScrollToSelectedRow(bool layout) {
         var row = layerRows.FirstOrDefault(IsRowSelected);
         var scroller = layersContent != null ? layersContent.GetComponentInParent<UIScrollController>() : null;
         var viewport = layersContent != null ? O5Kit.Behaviour.UnityUtils.AsRectTransform(layersContent.parent) : null;
         if (row == null || scroller == null || viewport == null) {
             return;
         }
-        LayoutRebuilder.ForceRebuildLayoutImmediate(layersContent);
+        if (layout) {
+            LayoutRebuilder.ForceRebuildLayoutImmediate(layersContent);
+        }
         float top = -row.Rect.anchoredPosition.y - RowHeight * 0.5f;
         float view = viewport.rect.height;
         float now = layersContent.anchoredPosition.y;
@@ -366,9 +468,17 @@ internal static partial class HudEditor {
         }
     }
 
-    private static bool IsRowSelected(LayerRow row) => row.Object != null
-        ? selection.Any(e => ReferenceEquals(e.Object, row.Object))
-        : selection.Count == 0 && ReferenceEquals(row.Canvas, selectedCanvas);
+    private static bool IsRowSelected(LayerRow row) {
+        if (row.Object == null) {
+            return selection.Count == 0 && ReferenceEquals(row.Canvas, selectedCanvas);
+        }
+        foreach (var e in selection) {
+            if (ReferenceEquals(e.Object, row.Object)) {
+                return true;
+            }
+        }
+        return false;
+    }
 
     // A canvas picked in the tree (with no objects selected): the inspector edits it, and it is
     // the current canvas that new objects and presets go into.
@@ -678,6 +788,8 @@ internal static partial class HudEditor {
             prev.Dispose();
         }
         var obj = row.Object;
+        // Made again afterwards, without the field.
+        row.Content = 0;
         renameField = O5Factory.Input(O5KitAdapters.Ctx, row.Rect, "plus_hud_rename", new O5InputOptions {
             Value = obj.Config.Name.Value,
             OnEndEdit = value => {
@@ -806,6 +918,7 @@ internal static partial class HudEditor {
             prev.Dispose();
         }
         var canvas = row.Canvas;
+        row.Content = 0;
         renameField = O5Factory.Input(O5KitAdapters.Ctx, row.Rect, "plus_hud_rename", new O5InputOptions {
             Value = canvas.Config.Name.Value,
             OnEndEdit = value => {

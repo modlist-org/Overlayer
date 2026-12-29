@@ -145,7 +145,6 @@ public sealed class KvRainController : MonoBehaviour {
 public sealed class KvRainController : MonoBehaviour {
 #endif
     private sealed class Particle {
-        public GameObject GameObject;
         public RectTransform Rect;
         public Image Image;
         public KvRainGradient Gradient;
@@ -157,12 +156,26 @@ public sealed class KvRainController : MonoBehaviour {
         public Vector3 StartScale, TargetScale, StartRotation, TargetRotation;
         public Color StartColor, TargetColor;
         public float StyleStart;
-        public float OffsetDuration, ScaleDuration, RotationDuration, ColorDuration;
-        public O5Ease OffsetEase, ScaleEase, RotationEase, ColorEase;
-        public KvGColor StartGradient, TargetGradient;
-        // What the gradient component shows. Rewritten while it animates, never used as a start or target.
+        public EaseSet Eases;
+        // Own buffers, rewritten in place. TargetGradient points at the shared config: read only.
+        public readonly KvGColor StartGradient = new KvGColor();
         public readonly KvGColor CurrentGradient = new KvGColor();
-        public bool GradientSettled;
+        public KvGColor TargetGradient;
+        // Every animation has reached its end, so only the position still changes.
+        public bool StyleSettled;
+    }
+
+    private struct RainSprite {
+        public string Key;
+        public Sprite Source, Rounded;
+    }
+
+    private readonly struct EaseSet(KvEase offset, KvEase scale, KvEase rotation, KvEase color) {
+        public readonly O5Ease Offset = KeyViewerInput.ParseEase(offset.Type), Scale = KeyViewerInput.ParseEase(scale.Type),
+            Rotation = KeyViewerInput.ParseEase(rotation.Type), Color = KeyViewerInput.ParseEase(color.Type);
+        public readonly float OffsetDuration = offset.Duration, ScaleDuration = scale.Duration,
+            RotationDuration = rotation.Duration, ColorDuration = color.Duration;
+        public readonly float Longest = Math.Max(Math.Max(offset.Duration, scale.Duration), Math.Max(rotation.Duration, color.Duration));
     }
 
     private RectTransform keyRect;
@@ -170,7 +183,9 @@ public sealed class KvRainController : MonoBehaviour {
     private RectMask2D mask;
     private Image maskImage;
     private readonly List<Particle> pool = new();
-    private readonly List<string> spriteKeys = new();
+    private readonly Stack<Particle> free = new();
+    private RainSprite[] sprites = [];
+    private EaseSet releasedEases, pressedEases;
     private string keyCode;
     private Vector2 keySize;
     private float spacing;
@@ -193,6 +208,9 @@ public sealed class KvRainController : MonoBehaviour {
     private MotionArguments maskOffsetX, maskOffsetY;
     // The setter makes every child recalculate its clipping, even for the same value.
     private int maskSoftness;
+    private Vector2 maskSize = new(float.NaN, float.NaN);
+    // The last requested position and what the transform made of it.
+    private Vector3 maskTarget = new(float.NaN, float.NaN), maskPlaced;
 
     // KV_EaseScalar takes strings; made once, not every frame.
     private readonly struct MotionArguments(string slot, float released, float pressed, KvEase releasedEase, KvEase pressedEase) {
@@ -200,10 +218,12 @@ public sealed class KvRainController : MonoBehaviour {
         private readonly string released = Text(released), pressed = Text(pressed);
         private readonly string releasedDuration = Text(releasedEase.Duration), pressedDuration = Text(pressedEase.Duration);
         private readonly string releasedEase = releasedEase.Type, pressedEase = pressedEase.Type;
+        private readonly bool constant = released == pressed;
+        private readonly float value = released;
 
         private static string Text(float value) => value.ToString("R", CultureInfo.InvariantCulture);
 
-        public float Evaluate(string keyCode) => (float)KeyViewerInput.EaseScalar(keyCode, slot, released, pressed,
+        public float Evaluate(string keyCode) => constant ? value : (float)KeyViewerInput.EaseScalar(keyCode, slot, released, pressed,
             pressedDuration, pressedEase, releasedDuration, releasedEase);
     }
 
@@ -255,18 +275,24 @@ public sealed class KvRainController : MonoBehaviour {
         maskOffsetY = new MotionArguments("rain.mask.offset.y", rainOffset.Released.y, rainOffset.Pressed.y,
             rainOffset.ReleasedEase, rainOffset.PressedEase);
 
+        releasedEases = new EaseSet(rainOffset.ReleasedEase, rainScale.ReleasedEase, rainRotation.ReleasedEase, rainColor.ReleasedEase);
+        pressedEases = new EaseSet(rainOffset.PressedEase, rainScale.PressedEase, rainRotation.PressedEase, rainColor.PressedEase);
+
         if (entry["Images"] is JArray images) {
-            foreach (var item in images.OfType<JObject>()) spriteKeys.Add(item["SpriteKey"]?.Value<string>() ?? string.Empty);
+            sprites = images.OfType<JObject>().Select(item => new RainSprite { Key = item["SpriteKey"]?.Value<string>() ?? string.Empty }).ToArray();
         }
         if (string.Equals(displayMode, "Random", StringComparison.OrdinalIgnoreCase)) {
-            for (int i = spriteKeys.Count - 1; i > 0; i--) {
+            for (int i = sprites.Length - 1; i > 0; i--) {
                 int j = UnityEngine.Random.Range(0, i + 1);
-                (spriteKeys[i], spriteKeys[j]) = (spriteKeys[j], spriteKeys[i]);
+                (sprites[i], sprites[j]) = (sprites[j], sprites[i]);
             }
         }
+        // Rounding a sprite is slow: do it now instead of on the first press.
+        for (int i = 0; i < sprites.Length; i++) ResolveSprite(i);
 
         CreateMask();
         for (int i = 0; i < poolSize; i++) pool.Add(CreateParticle(i));
+        for (int i = poolSize - 1; i >= 0; i--) free.Push(pool[i]);
         previousPressed = false;
         initialized = true;
         UpdateMask(false);
@@ -277,6 +303,9 @@ public sealed class KvRainController : MonoBehaviour {
         go.transform.SetParent(keyRect, false);
         go.transform.SetAsFirstSibling();
         maskRect = go.AddComponent<RectTransform>();
+        // Moving rain then rebuilds only this canvas, not the key's. It keeps its place in
+        // the hierarchy's draw order as long as overrideSorting stays off.
+        O5ColorSpace.Track(go.AddComponent<Canvas>(), fallbackBgLuma: 0.30f);
         SetMaskAnchor();
         maskImage = go.AddComponent<Image>();
         maskImage.color = new Color(1f, 1f, 1f, 0f);
@@ -294,9 +323,9 @@ public sealed class KvRainController : MonoBehaviour {
         image.type = Image.Type.Simple;
         var gradient = go.AddComponent<KvRainGradient>();
         gradient.Set(rainColor.Released);
-        go.SetActive(false);
-        return new Particle {
-            GameObject = go,
+        // Unused rain only turns its image off: toggling the whole object costs more.
+        image.enabled = false;
+        var particle = new Particle {
             Rect = rect,
             Image = image,
             Gradient = gradient,
@@ -308,14 +337,16 @@ public sealed class KvRainController : MonoBehaviour {
             TargetRotation = rainRotation.Released,
             StartColor = rainColor.Released.TopLeft.ToUnity(),
             TargetColor = rainColor.Released.TopLeft.ToUnity(),
-            StartGradient = rainColor.Released,
             TargetGradient = rainColor.Released
         };
+        LerpGradient(rainColor.Released, rainColor.Released, 0f, particle.StartGradient);
+        return particle;
     }
 
     private void Update() {
         if (!initialized || keyRect == null) return;
         bool pressed = !string.IsNullOrEmpty(keyCode) && KeyViewerInput.IsKeyHeld(keyCode);
+        if (!pressed && !previousPressed && free.Count == pool.Count) return;
         UpdateMask(pressed);
         if (pressed != previousPressed) {
             if (pressed) Spawn(pressed);
@@ -323,7 +354,7 @@ public sealed class KvRainController : MonoBehaviour {
                 foreach (var particle in pool) {
                     if (particle.Active && particle.Stretching) {
                         particle.Stretching = false;
-                        SetStyle(particle, false, false);
+                        SetStyle(particle, false);
                     }
                 }
             }
@@ -337,7 +368,8 @@ public sealed class KvRainController : MonoBehaviour {
             if (!particle.Active) continue;
             if (!IsVisible(particle)) {
                 particle.Active = false;
-                particle.GameObject.SetActive(false);
+                particle.Image.enabled = false;
+                free.Push(particle);
                 continue;
             }
 
@@ -346,38 +378,51 @@ public sealed class KvRainController : MonoBehaviour {
             if (particle.Stretching) {
                 particle.Size += new Vector2(Mathf.Abs(delta.x), Mathf.Abs(delta.y));
                 particle.Position += delta * 0.5f;
+                particle.Rect.sizeDelta = particle.Size;
             } else {
                 particle.Position += delta;
             }
-            particle.Rect.sizeDelta = particle.Size;
             UpdateStyle(particle);
         }
     }
 
     private void Spawn(bool pressed) {
         // Mirrors EnsurePool.Get: grow past PoolSize when everything is alive.
-        Particle particle = pool.FirstOrDefault(p => !p.Active);
-        if (particle == null) {
+        Particle particle;
+        if (free.Count > 0) {
+            particle = free.Pop();
+        } else {
             particle = CreateParticle(pool.Count);
             pool.Add(particle);
         }
         particle.Active = true;
         particle.Stretching = true;
-        particle.GameObject.SetActive(true);
         particle.Image.sprite = NextSprite();
+        particle.Image.enabled = true;
         particle.Size = InitialSize(pressed);
         particle.Position = InitialPosition(pressed);
         particle.Rect.sizeDelta = particle.Size;
         particle.StyleStart = Time.unscaledTime;
-        SetStyle(particle, true, false);
+        SetStyle(particle, true);
         UpdateStyle(particle);
     }
 
     private Sprite NextSprite() {
-        if (spriteKeys.Count == 0) return null;
-        int index = nextSprite++ % spriteKeys.Count;
-        Sprite source = UserResourceManager.Spr.TryGet(spriteKeys[index], out var value) ? value.sprite : null;
-        return KvRainSpriteCache.Get(source, roundness);
+        if (sprites.Length == 0) return null;
+        int index = nextSprite;
+        nextSprite = (index + 1) % sprites.Length;
+        return ResolveSprite(index);
+    }
+
+    // Rounds again only when the user resource behind the key was replaced or unloaded.
+    private Sprite ResolveSprite(int index) {
+        ref var slot = ref sprites[index];
+        Sprite source = UserResourceManager.Spr.TryGet(slot.Key, out var value) ? value.sprite : null;
+        if (slot.Rounded == null || !ReferenceEquals(source, slot.Source)) {
+            slot.Source = source;
+            slot.Rounded = KvRainSpriteCache.Get(source, roundness);
+        }
+        return slot.Rounded;
     }
 
     private void UpdateMask(bool pressed) {
@@ -387,24 +432,37 @@ public sealed class KvRainController : MonoBehaviour {
         Vector2 maskScale = pressed ? rainScale.Pressed : rainScale.Released;
         Vector2 maskOffset = new Vector2(maskOffsetX.Evaluate(keyCode), maskOffsetY.Evaluate(keyCode));
         if (direction == "Up" || direction == "Down") {
-            maskRect.sizeDelta = new Vector2(
+            SetMaskSize(new Vector2(
                 maskScale.x > 0f ? keySize.x * maskScale.x : keySize.x,
-                soft + (pressed ? lengthPressed : lengthReleased));
+                soft + (pressed ? lengthPressed : lengthReleased)));
             if (soft != maskSoftness) mask.softness = new Vector2Int(0, soft);
             float y = direction == "Up" ? height / 2f - soft + spacing : -(height / 2f - soft + spacing);
             // KeyViewer assigns the mask world position (offset + key world
             // position), not a parent-space position, so rotated or scaled
             // keys place the mask identically.
-            maskRect.position = keyRect.position + new Vector3(0f + maskOffset.x, y + maskOffset.y, 0f);
+            SetMaskPosition(keyRect.position + new Vector3(0f + maskOffset.x, y + maskOffset.y, 0f));
         } else {
-            maskRect.sizeDelta = new Vector2(
+            SetMaskSize(new Vector2(
                 soft + (pressed ? lengthPressed : lengthReleased),
-                maskScale.y > 0f ? keySize.y * maskScale.y : keySize.y);
+                maskScale.y > 0f ? keySize.y * maskScale.y : keySize.y));
             if (soft != maskSoftness) mask.softness = new Vector2Int(soft, 0);
             float x = direction == "Right" ? width / 2f - soft + spacing : -(width / 2f - soft + spacing);
-            maskRect.position = keyRect.position + new Vector3(x + maskOffset.x, 0f + maskOffset.y, 0f);
+            SetMaskPosition(keyRect.position + new Vector3(x + maskOffset.x, 0f + maskOffset.y, 0f));
         }
         maskSoftness = soft;
+    }
+
+    private void SetMaskSize(Vector2 size) {
+        if (size.Equals(maskSize)) return;
+        maskSize = size;
+        maskRect.sizeDelta = size;
+    }
+
+    // Reads the position back: a rotated or scaled key moves the mask without changing the target.
+    private void SetMaskPosition(Vector3 target) {
+        if (target.Equals(maskTarget) && maskRect.position.Equals(maskPlaced)) return;
+        maskRect.position = maskTarget = target;
+        maskPlaced = maskRect.position;
     }
 
     private static string CanonicalDirection(string raw) {
@@ -526,70 +584,52 @@ public sealed class KvRainController : MonoBehaviour {
         return fallback;
     }
 
-    private void SetStyle(Particle particle, bool pressed, bool immediate) {
-        var current = CurrentStyle(particle, Time.unscaledTime);
-        var currentGradient = new KvGColor();
-        LerpGradient(particle.StartGradient, particle.TargetGradient, ColorProgress(particle, Time.unscaledTime), currentGradient);
-        particle.StartOffset = immediate ? (pressed ? rainOffset.Pressed : rainOffset.Released) : current.offset;
-        particle.StartScale = immediate
-            ? new Vector3(pressed ? rainScale.Pressed.x : rainScale.Released.x, pressed ? rainScale.Pressed.y : rainScale.Released.y, 1f)
-            : current.scale;
-        var targetRotation = pressed ? rainRotation.Pressed : rainRotation.Released;
-        particle.StartRotation = immediate ? targetRotation : current.rotation;
+    private void SetStyle(Particle particle, bool pressed) {
+        float now = Time.unscaledTime;
+        var current = CurrentStyle(particle, now);
+        LerpGradient(particle.StartGradient, particle.TargetGradient, ColorProgress(particle, now), particle.StartGradient);
+        particle.StartOffset = current.offset;
+        particle.StartScale = current.scale;
+        particle.StartRotation = current.rotation;
+        particle.StartColor = current.color;
         particle.TargetOffset = pressed ? rainOffset.Pressed : rainOffset.Released;
         var scale = pressed ? rainScale.Pressed : rainScale.Released;
         particle.TargetScale = new Vector3(scale.x, scale.y, 1f);
-        particle.TargetRotation = targetRotation;
+        particle.TargetRotation = pressed ? rainRotation.Pressed : rainRotation.Released;
         var color = pressed ? rainColor.Pressed : rainColor.Released;
         particle.TargetColor = color.TopLeft.ToUnity();
         particle.TargetGradient = color;
-        if (immediate) {
-            particle.StartColor = particle.TargetColor;
-            particle.StartGradient = particle.TargetGradient;
-        } else {
-            particle.StartColor = current.color;
-            particle.StartGradient = currentGradient;
-        }
-        particle.StyleStart = Time.unscaledTime;
-        particle.GradientSettled = false;
-        particle.OffsetDuration = pressed ? rainOffset.PressedEase.Duration : rainOffset.ReleasedEase.Duration;
-        particle.OffsetEase = KeyViewerInput.ParseEase(pressed ? rainOffset.PressedEase.Type : rainOffset.ReleasedEase.Type);
-        particle.ScaleDuration = pressed ? rainScale.PressedEase.Duration : rainScale.ReleasedEase.Duration;
-        particle.ScaleEase = KeyViewerInput.ParseEase(pressed ? rainScale.PressedEase.Type : rainScale.ReleasedEase.Type);
-        particle.RotationDuration = pressed ? rainRotation.PressedEase.Duration : rainRotation.ReleasedEase.Duration;
-        particle.RotationEase = KeyViewerInput.ParseEase(pressed ? rainRotation.PressedEase.Type : rainRotation.ReleasedEase.Type);
-        particle.ColorDuration = pressed ? rainColor.PressedEase.Duration : rainColor.ReleasedEase.Duration;
-        particle.ColorEase = KeyViewerInput.ParseEase(pressed ? rainColor.PressedEase.Type : rainColor.ReleasedEase.Type);
+        particle.StyleStart = now;
+        particle.StyleSettled = false;
+        particle.Eases = pressed ? pressedEases : releasedEases;
     }
 
     private (Vector2 offset, Vector3 scale, Vector3 rotation, Color color) CurrentStyle(Particle particle, float now) {
         return (
-            Vector2.Lerp(particle.StartOffset, particle.TargetOffset, Progress(now, particle.OffsetDuration, particle.OffsetEase, particle.StyleStart)),
-            Vector3.Lerp(particle.StartScale, particle.TargetScale, Progress(now, particle.ScaleDuration, particle.ScaleEase, particle.StyleStart)),
-            Vector3.Lerp(particle.StartRotation, particle.TargetRotation, Progress(now, particle.RotationDuration, particle.RotationEase, particle.StyleStart)),
+            Vector2.Lerp(particle.StartOffset, particle.TargetOffset, Progress(now, particle.Eases.OffsetDuration, particle.Eases.Offset, particle.StyleStart)),
+            Vector3.Lerp(particle.StartScale, particle.TargetScale, Progress(now, particle.Eases.ScaleDuration, particle.Eases.Scale, particle.StyleStart)),
+            Vector3.Lerp(particle.StartRotation, particle.TargetRotation, Progress(now, particle.Eases.RotationDuration, particle.Eases.Rotation, particle.StyleStart)),
             Color.Lerp(particle.StartColor, particle.TargetColor, ColorProgress(particle, now))
         );
     }
 
     private static float ColorProgress(Particle particle, float now) =>
-        Progress(now, particle.ColorDuration, particle.ColorEase, particle.StyleStart);
+        Progress(now, particle.Eases.ColorDuration, particle.Eases.Color, particle.StyleStart);
 
     private void UpdateStyle(Particle particle) {
-        float now = Time.unscaledTime;
-        var style = CurrentStyle(particle, now);
         // KeyViewer never adds the rain ObjectConfig offset to the particle
         // position (it only drives the mask), so Position goes through raw.
         particle.Rect.anchoredPosition = particle.Position;
+        if (particle.StyleSettled) return;
+        float now = Time.unscaledTime;
+        var style = CurrentStyle(particle, now);
+        particle.StyleSettled = now - particle.StyleStart >= particle.Eases.Longest;
         particle.Rect.localScale = style.scale;
         particle.Rect.localRotation = Quaternion.Euler(style.rotation);
         // Unity rebuilds the mesh itself when the size, sprite or color changes, so
         // only a changing gradient has to ask for it.
-        if (!particle.GradientSettled) {
-            LerpGradient(particle.StartGradient, particle.TargetGradient, ColorProgress(particle, now), particle.CurrentGradient);
-            particle.GradientSettled = now - particle.StyleStart >= particle.ColorDuration;
-            particle.Gradient.Set(particle.CurrentGradient);
-            particle.Image.SetVerticesDirty();
-        }
+        LerpGradient(particle.StartGradient, particle.TargetGradient, ColorProgress(particle, now), particle.CurrentGradient);
+        if (particle.CurrentGradient.GradientEnabled) particle.Gradient.Set(particle.CurrentGradient);
         particle.Image.color = particle.CurrentGradient.GradientEnabled ? Color.white : style.color;
     }
 
@@ -598,6 +638,8 @@ public sealed class KvRainController : MonoBehaviour {
         return KeyViewerInput.EvaluateEase(ease, Mathf.Clamp01((now - start) / duration));
     }
 
+    // result may be a or b itself. Imported gradients share one KvColor between corners, so the
+    // values are copied and never the corner objects.
     private static void LerpGradient(KvGColor a, KvGColor b, float t, KvGColor result) {
         Lerp(a.TopLeft, b.TopLeft, t, result.TopLeft);
         Lerp(a.TopRight, b.TopRight, t, result.TopRight);
@@ -655,14 +697,14 @@ public sealed class KvRainGradient : BaseMeshEffect {
         Rect rect = graphic.rectTransform.rect;
         float width = Mathf.Max(rect.width, 0.0001f);
         float height = Mathf.Max(rect.height, 0.0001f);
+        Color topLeft = color.TopLeft.ToUnity(), topRight = color.TopRight.ToUnity();
+        Color bottomLeft = color.BottomLeft.ToUnity(), bottomRight = color.BottomRight.ToUnity();
         UIVertex vertex = default;
         for (int i = 0; i < vh.currentVertCount; i++) {
             vh.PopulateUIVertex(ref vertex, i);
             float x = Mathf.Clamp01((vertex.position.x - rect.xMin) / width);
             float y = Mathf.Clamp01((vertex.position.y - rect.yMin) / height);
-            Color bottom = Color.Lerp(color.BottomLeft.ToUnity(), color.BottomRight.ToUnity(), x);
-            Color top = Color.Lerp(color.TopLeft.ToUnity(), color.TopRight.ToUnity(), x);
-            Color tint = color.GradientEnabled ? Color.Lerp(bottom, top, y) : color.TopLeft.ToUnity();
+            Color tint = Color.Lerp(Color.Lerp(bottomLeft, bottomRight, x), Color.Lerp(topLeft, topRight, x), y);
             vertex.color = new Color32(
                 (byte)(vertex.color.r * tint.r),
                 (byte)(vertex.color.g * tint.g),
@@ -674,13 +716,16 @@ public sealed class KvRainGradient : BaseMeshEffect {
 }
 
 internal static class KvRainSpriteCache {
-    private static readonly Dictionary<string, Sprite> sprites = new(StringComparer.Ordinal);
+    // By source instance (0: none) and roundness in thousandths.
+    private static readonly Dictionary<long, Sprite> sprites = new();
+    // Sources that cannot be read: retrying throws again on every call.
+    private static readonly HashSet<long> failed = new();
     private static readonly List<Texture2D> textures = new();
 
     public static Sprite Get(Sprite source, float roundness) {
         if (roundness <= 0f) return source;
-        string key = (source != null ? source.GetInstanceID().ToString(CultureInfo.InvariantCulture) : "white")
-            + ":" + roundness.ToString("0.###", CultureInfo.InvariantCulture);
+        long key = ((long)(source != null ? source.GetInstanceID() : 0) << 32) | (uint)Mathf.RoundToInt(roundness * 1000f);
+        if (failed.Contains(key)) return source;
         if (sprites.TryGetValue(key, out var cached) && cached != null) return cached;
         try {
             int width = source != null ? Mathf.Max(1, Mathf.RoundToInt(source.rect.width)) : 100;
@@ -694,9 +739,13 @@ internal static class KvRainSpriteCache {
             }
 
             float radius = Mathf.Clamp(roundness * 90f, 0f, Mathf.Min(width, height) * 0.5f);
+            // Only the corner squares can be cut.
+            int corner = Mathf.CeilToInt(radius);
             const int samples = 4;
             for (int y = 0; y < height; y++) {
+                if (y >= corner && y < height - corner) continue;
                 for (int x = 0; x < width; x++) {
+                    if (x >= corner && x < width - corner) continue;
                     int coverage = 0;
                     for (int sy = 0; sy < samples; sy++) {
                         for (int sx = 0; sx < samples; sx++) {
@@ -726,6 +775,7 @@ internal static class KvRainSpriteCache {
             sprites[key] = generated;
             return generated;
         } catch {
+            failed.Add(key);
             return source;
         }
     }
@@ -744,6 +794,7 @@ internal static class KvRainSpriteCache {
         foreach (var sprite in sprites.Values) if (sprite != null) UnityEngine.Object.Destroy(sprite);
         foreach (var texture in textures) if (texture != null) UnityEngine.Object.Destroy(texture);
         sprites.Clear();
+        failed.Clear();
         textures.Clear();
     }
 }

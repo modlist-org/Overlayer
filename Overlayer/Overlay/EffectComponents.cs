@@ -49,6 +49,7 @@ public sealed class MovingManComponent
     public bool Invert;
     public string Ease = nameof(O5Ease.OutExpo);
 
+    private readonly Effects.Bound effect = new();
     private const MovingManTarget RotationTargets = MovingManTarget.RotationX | MovingManTarget.RotationY | MovingManTarget.RotationZ;
     private float lastRotationValue = float.NaN;
     private MovingManTarget lastRotationTargets;
@@ -64,7 +65,7 @@ public sealed class MovingManComponent
             return;
         }
 
-        double value = Effects.MovingMan(TagName, StartSize, EndSize, DefaultSize, Speed, Invert, Ease);
+        double value = effect.MovingMan(TagName, StartSize, EndSize, DefaultSize, Speed, Invert, Ease);
         float floatValue = (float)value;
         // Bitwise checks: Enum.HasFlag boxes on Mono, 12x per frame per object.
         MovingManTarget target = Target;
@@ -191,6 +192,8 @@ public sealed class ColorRangeComponent
     public GradientColor MaximumColor;
     public string Ease = nameof(O5Ease.Linear);
 
+    private readonly Effects.Bound effect = new();
+
     public void Init(TMP_Text text) => Text = text;
 
     public void Update() {
@@ -198,7 +201,7 @@ public sealed class ColorRangeComponent
             return;
         }
 
-        if (!Effects.TryColorRangeProgress(TagName, Minimum, Maximum, Ease, out float progress)) {
+        if (!effect.TryColorRangeProgress(TagName, Minimum, Maximum, Ease, out float progress)) {
             return;
         }
 

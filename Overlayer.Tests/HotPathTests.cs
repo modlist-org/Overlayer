@@ -178,6 +178,127 @@ public sealed class HotPathTests {
         Assert.Equal(new Vector2(6, 6), broken.Evaluate());
     }
 
+    // Without an engine only the numbers in the text are left; what is no number never throws, however often it is read.
+    [Fact]
+    public void FxVectors_WithoutAnEngineUseTheNumbersInTheText() {
+        FxConverters.RegisterDefaultConverters();
+        Assert.Null(Overlayer.Core.MainCore.V8);
+        // Not for the native engine.
+        Assert.Equal(new Color(9, 9, 9, 9), Evaluate("[1, 2, 3].map(x => x)", new Color(9, 9, 9, 9)));
+        Assert.Equal(new Vector2(9, 9), Evaluate("[Date.now(), 1]", new Vector2(9, 9)));
+        Assert.Equal(new Vector2(1, 2), FxConverters.ParseVector2("[1, 2]"));
+        Assert.Equal(new Vector2(1, 2), FxConverters.ParseVector2("1; 2; 3"));
+        Assert.Equal(new Color(1, 2, 3, 1), FxConverters.ParseColor("1, 2, 3"));
+        Assert.Throws<FormatException>(() => FxConverters.ParseColor("[1, 2]"));
+        Assert.Throws<FormatException>(() => FxConverters.ParseVector2("[x, 2]"));
+
+        static T Evaluate<T>(string code, T fallback) {
+            var value = FxValue<T>.FromExpression(code);
+            value.StaticValue = fallback;
+            int thrown = 0;
+            int thread = Environment.CurrentManagedThreadId;
+            void Count(object sender, System.Runtime.ExceptionServices.FirstChanceExceptionEventArgs e) {
+                if (Environment.CurrentManagedThreadId == thread) thrown++;
+            }
+            value.Evaluate();
+            AppDomain.CurrentDomain.FirstChanceException += Count;
+            try {
+                for (int i = 0; i < 100; i++) Assert.Equal(fallback, value.Evaluate());
+            } finally {
+                AppDomain.CurrentDomain.FirstChanceException -= Count;
+            }
+            Assert.Equal(0, thrown);
+            return value.Evaluate();
+        }
+    }
+
+    [Fact]
+    public void FxVectors_ComeFromTheScriptEngineAsSoonAsThereIsOne() {
+        FxConverters.RegisterDefaultConverters();
+        var value = FxValue<Vector2>.FromExpression("[0, 1].map(x => x + 1)");
+        value.StaticValue = new Vector2(9, 9);
+        Assert.Equal(new Vector2(9, 9), value.Evaluate());
+        using var v8 = new TestV8Host();
+        Overlayer.Core.MainCore.V8 = v8;
+        try {
+            Assert.Equal(new Vector2(1, 2), value.Evaluate());
+        } finally {
+            Overlayer.Core.MainCore.V8 = null;
+        }
+    }
+
+    [Fact]
+    public void Changed_ComparesEveryComponent() {
+        static void Check<T>(Func<T, T, bool> changed, T value, params T[] others) {
+            Assert.False(changed(value, value));
+            foreach (var other in others) Assert.True(changed(value, other));
+        }
+        Check((a, b) => FxUtil.Changed(ref a, b) && a.Equals(b), new Vector2(1, 2), new Vector2(0, 2), new Vector2(1, 0));
+        Check((a, b) => FxUtil.Changed(ref a, b) && a.Equals(b), new Vector3(1, 2, 3), new Vector3(0, 2, 3), new Vector3(1, 0, 3), new Vector3(1, 2, 0));
+        Check((a, b) => FxUtil.Changed(ref a, b) && a.Equals(b), new Vector4(1, 2, 3, 4),
+            new Vector4(0, 2, 3, 4), new Vector4(1, 0, 3, 4), new Vector4(1, 2, 0, 4), new Vector4(1, 2, 3, 0));
+        Check((a, b) => FxUtil.Changed(ref a, b) && a.Equals(b), new Color(1, 2, 3, 4),
+            new Color(0, 2, 3, 4), new Color(1, 0, 3, 4), new Color(1, 2, 0, 4), new Color(1, 2, 3, 0));
+        // A NaN must not count as a change every frame.
+        Check((a, b) => FxUtil.Changed(ref a, b), new Vector2(float.NaN, 1));
+    }
+
+    [Fact]
+    public void Fx_KeepsItsTextWithoutATemplateEngine() {
+        var value = new FxValue<float>("1 + 1") { StaticValue = 5 };
+        Assert.True(value.HasFx);
+        Assert.Equal("1 + 1", value.Expression);
+        var copy = value.Copy();
+        value.Expression = "3";
+        Assert.Equal("1 + 1", copy.Expression);
+        Assert.Equal(5, copy.StaticValue);
+        Assert.Equal("1 + 1", copy.Serialize()["Fx"]!.ToString());
+        Assert.Equal("3", value.Engine.Text);
+        value.Engine.Text = "4";
+        Assert.Equal("4", value.Expression);
+        value.Dispose();
+        Assert.False(value.HasFx);
+        Assert.Null(value.Engine);
+        Assert.False(new FxValue<float>(1f).HasFx);
+    }
+
+    [Fact]
+    public void BoundEffects_FollowTheirTag() {
+        var effect = new Effects.Bound();
+        Assert.False(effect.TryColorRangeProgress("HpLater", 0, 10, "Linear", out _));
+        number = 5;
+        TagManager.Set(new TagCore("HpLater", typeof(HotPathTests).GetMethod(nameof(HpNum))!, TagType.None));
+        Assert.True(effect.TryColorRangeProgress("HpLater", 0, 10, "Linear", out float progress));
+        Assert.Equal(0.5f, progress);
+        integer = 10;
+        TagManager.Set(new TagCore("HpLater", typeof(HotPathTests).GetMethod(nameof(HpInt))!, TagType.None));
+        Assert.True(effect.TryColorRangeProgress("HpLater", 0, 10, "Linear", out progress));
+        Assert.Equal(1f, progress);
+        Assert.Equal(7, effect.MovingMan("HpMissing", 1, 2, 7, 500, false, "Linear"));
+    }
+
+    [Fact]
+    public void Prefs_ReadAtOnceAndWriteOnlyChanges() {
+        string path = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".json");
+        try {
+            var prefs = new PrefsStore(path);
+            prefs.Set("a", 1);
+            Assert.Equal(1L, Convert.ToInt64(prefs.Get("a")));
+            Assert.False(File.Exists(path));
+            prefs.Flush();
+            Assert.Equal(1L, Convert.ToInt64(new PrefsStore(path).Get("a")));
+            File.Delete(path);
+            prefs.Set("a", 1);
+            prefs.Flush();
+            Assert.False(File.Exists(path));
+            prefs.Set("a", 2);
+            Assert.True(SpinWait.SpinUntil(() => File.Exists(path), TimeSpan.FromSeconds(10)));
+            Assert.Equal(2L, Convert.ToInt64(new PrefsStore(path).Get("a")));
+        } finally {
+            File.Delete(path);
+        }
+    }
+
     [Fact]
     public void FxConverters_CanBeReplacedAndCleared() {
         FxValue<TimeSpan>.RegisterConverter(TimeSpan.Parse);

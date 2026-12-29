@@ -28,22 +28,46 @@ public class TagAccessHelper {
 
     private static readonly ConcurrentDictionary<string, (string Message, int Time)> reported = new();
 
-    public object Get(string tagName, params object[] args) => Invoke(tagName, args, args?.Length ?? 0);
+    public object Get(string tagName, params object[] args) =>
+        TagManager.TryGet(tagName, out var tag) ? Invoke(tagName, tag, args, args?.Length ?? 0) : null;
+
+    // Of one set of tags. Immutable, as several threads may call the same function.
+    private sealed class Lookup(object tags, TagCore tag) {
+        public readonly object Tags = tags;
+        public readonly TagCore Tag = tag;
+    }
 
     /// <summary>The same as <see cref="Get"/> for one tag, without the reflection of a host object's method.</summary>
-    public V8FastHostFunction Function(string tagName) => new(tagName, (bool _, in V8FastArgs args, in V8FastResult result) => {
-        int count = args.Count;
-        var values = count == 0 ? [] : new object[count];
-        for (int i = 0; i < count; i++) {
-            values[i] = Read(args, i);
-        }
-        Write(result, Invoke(tagName, values, count));
-    });
+    public V8FastHostFunction Function(string tagName) {
+        Lookup last = null;
+        return new(tagName, (bool _, in V8FastArgs args, in V8FastResult result) => {
+            TagCore tag;
+            if (LocalTagSet.Current != null) {
+                TagManager.TryGet(tagName, out tag);
+            } else {
+                // Read before the tag, so a change in between only makes the next call look again.
+                object tags = TagManager.Snapshot;
+                var lookup = last;
+                if (lookup == null || !ReferenceEquals(lookup.Tags, tags)) {
+                    TagManager.TryGet(tagName, out tag);
+                    last = lookup = new Lookup(tags, tag);
+                }
+                tag = lookup.Tag;
+            }
+            if (tag == null) {
+                result.SetNull();
+                return;
+            }
+            int count = args.Count;
+            var values = count == 0 ? [] : new object[count];
+            for (int i = 0; i < count; i++) {
+                values[i] = Read(args, i);
+            }
+            Write(result, Invoke(tagName, tag, values, count));
+        });
+    }
 
-    private static object Invoke(string tagName, object[] args, int count) {
-        if (!TagManager.TryGet(tagName, out var tag)) {
-            return null;
-        }
+    private static object Invoke(string tagName, TagCore tag, object[] args, int count) {
         Patch.Lazy.LazyPatchController.Touch(tagName);
         // The generated JS wrappers pass every parameter on (`Fps(windowMs)`), so `Fps()`
         // arrives as an undefined argument; left off, it takes the parameter's default.

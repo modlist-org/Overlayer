@@ -310,6 +310,9 @@ public sealed class UnityAccess {
     private readonly Dictionary<int, RepeatEntry> repeats = [];
     private int nextRepeatHandle = 1;
     private bool pumpQueued;
+    private Action pump;
+    // Only the main thread pumps, and a pump never runs inside another.
+    private readonly List<ScriptObject> due = [];
 
     // Run fn every `seconds` on the main thread. seconds <= 0 runs it
     // every frame. Returns a handle for CancelTick (0 = bad args).
@@ -334,7 +337,7 @@ public sealed class UnityAccess {
             };
             if (!pumpQueued) {
                 pumpQueued = true;
-                MainThread.Enqueue(Pump);
+                MainThread.Enqueue(pump ??= Pump);
             }
             return handle;
         }
@@ -366,7 +369,6 @@ public sealed class UnityAccess {
     }
 
     private void Pump() {
-        List<ScriptObject> due = null;
         lock (repeatGate) {
             pumpQueued = false;
             if (repeats.Count == 0) {
@@ -376,16 +378,13 @@ public sealed class UnityAccess {
             foreach (var entry in repeats.Values) {
                 if (now >= entry.Next) {
                     entry.Next = now + entry.Interval;
-                    (due ??= []).Add(entry.Fn);
+                    due.Add(entry.Fn);
                 }
             }
             if (repeats.Count > 0) {
                 pumpQueued = true;
-                MainThread.Enqueue(Pump);
+                MainThread.Enqueue(pump ??= Pump);
             }
-        }
-        if (due == null) {
-            return;
         }
         foreach (var fn in due) {
             try {
@@ -408,6 +407,7 @@ public sealed class UnityAccess {
                 }
             }
         }
+        due.Clear();
     }
 
     private void RemoveFn(ScriptObject fn) {

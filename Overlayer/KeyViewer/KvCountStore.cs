@@ -12,23 +12,45 @@ namespace Overlayer.KeyViewer;
 // would sit at 0 forever. Total() therefore feeds every registered code
 // itself before summing, so totals advance no matter which texts exist.
 //
-// Counts live under UserData/.../Module/KeyViewer/Counts/{prefix}.json and
-// are flushed at most every few seconds plus on mod disable/dispose.
+// Counts live under UserData/.../Module/KeyViewer/Counts/{prefix}.json. A
+// background worker writes them at most every few seconds; mod disable/dispose
+// writes what is left synchronously.
 //
 // Called from generated Fx via the native KV_Count / KV_ResetCounts tags.
 public static class KvCountStore {
+    private sealed class Profile {
+        public string Path;
+        public readonly Dictionary<string, int> Counts = new(StringComparer.Ordinal);
+        public readonly HashSet<string> Codes = new(StringComparer.Ordinal);
+        // Sum of Counts (every stored value is >= 0).
+        public long Total;
+        // Registered codes plus anything stored; null after either changed.
+        public string[] FeedCodes;
+        public int FedFrame = -1;
+        // Unsaved while the two differ.
+        public long Version, SavedVersion;
+        public bool SaveFailed;
+    }
+
+    private readonly struct Snapshot(string prefix, Profile profile) {
+        public readonly string Prefix = prefix;
+        public readonly Profile Profile = profile;
+        public readonly long Version = profile.Version;
+        public readonly KeyValuePair<string, int>[] Counts = [.. profile.Counts];
+        public readonly string[] Codes = [.. profile.Codes];
+    }
+
     private static readonly object gate = new object();
-    private static readonly Dictionary<string, Dictionary<string, int>> counts =
-        new Dictionary<string, Dictionary<string, int>>(StringComparer.Ordinal);
-    private static readonly Dictionary<string, HashSet<string>> codes =
-        new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+    // Held from snapshot to write, so an older snapshot never lands after a newer one.
+    // Taken before gate, never while holding it.
+    private static readonly object writeGate = new object();
+    private static readonly Dictionary<string, Profile> profiles = new(StringComparer.Ordinal);
     // By prefix, then code.
     private static readonly Dictionary<string, Dictionary<string, bool>> prev =
         new Dictionary<string, Dictionary<string, bool>>(StringComparer.Ordinal);
     private static int trackedPrev;
     private static readonly List<string> pressedCodes = new();
-    private static readonly HashSet<string> dirty =
-        new HashSet<string>(StringComparer.Ordinal);
+    private static bool flushQueued;
     private static double lastFlush;
     private const double FlushIntervalSeconds = 5.0;
     private const int MaxCodesPerProfile = 4096;
@@ -42,21 +64,19 @@ public static class KvCountStore {
     public static void Register(string prefix, IEnumerable<string> keys) {
         if (string.IsNullOrEmpty(prefix) || keys == null) return;
         lock (gate) {
-            var set = GetCodesLocked(prefix);
+            var profile = LoadLocked(prefix);
             bool added = false;
             foreach (var raw in keys) {
                 if (string.IsNullOrWhiteSpace(raw)) continue;
                 string code = raw.Trim();
                 if (code.Length == 0) continue;
-                if (set.Count >= MaxCodesPerProfile && !set.Contains(code)) break;
-                added |= set.Add(code);
+                if (profile.Codes.Count >= MaxCodesPerProfile && !profile.Codes.Contains(code)) break;
+                added |= profile.Codes.Add(code);
             }
-            // Always ensure the profile entry exists so the code list survives
-            // restarts even before the first press lands.
-            LoadLocked(prefix);
             if (added) {
-                dirty.Add(prefix);
-                FlushDirtyLocked();
+                profile.FeedCodes = null;
+                profile.Version++;
+                QueueFlushLocked(UnityEngine.Time.realtimeSinceStartup);
             }
         }
     }
@@ -64,8 +84,7 @@ public static class KvCountStore {
     public static int Get(string prefix, string code) {
         if (string.IsNullOrEmpty(prefix) || string.IsNullOrEmpty(code)) return 0;
         lock (gate) {
-            var profile = LoadLocked(prefix);
-            return profile.TryGetValue(code, out int value) ? Math.Max(0, value) : 0;
+            return LoadLocked(prefix).Counts.TryGetValue(code, out int value) ? value : 0;
         }
     }
 
@@ -74,16 +93,16 @@ public static class KvCountStore {
     public static int Feed(string prefix, string code, bool held) {
         if (string.IsNullOrEmpty(prefix) || string.IsNullOrEmpty(code)) return 0;
         lock (gate) {
-            if (FeedLocked(prefix, code, held)) return AddLocked(prefix, code, 1);
             var profile = LoadLocked(prefix);
-            return profile.TryGetValue(code, out int value) ? Math.Max(0, value) : 0;
+            if (FeedLocked(prefix, code, held)) return AddLocked(profile, code, 1);
+            return profile.Counts.TryGetValue(code, out int value) ? value : 0;
         }
     }
 
     public static int Add(string prefix, string code, int delta) {
         if (string.IsNullOrEmpty(prefix) || string.IsNullOrEmpty(code)) return 0;
         lock (gate) {
-            return AddLocked(prefix, code, delta);
+            return AddLocked(LoadLocked(prefix), code, delta);
         }
     }
 
@@ -91,22 +110,16 @@ public static class KvCountStore {
         if (string.IsNullOrEmpty(prefix)) return 0;
         lock (gate) {
             var profile = LoadLocked(prefix);
-            // Union registered codes with anything already stored so older
-            // sidecars (which predate registration) still feed correctly.
-            // Presses are added afterwards: AddLocked changes the profile.
-            pressedCodes.Clear();
-            if (codes.TryGetValue(prefix, out var registered)) {
-                foreach (var code in registered) FeedHeldLocked(prefix, code);
+            // Key states are fixed within a frame, so one pass per frame sees every edge.
+            int frame = UnityEngine.Time.frameCount;
+            if (profile.FedFrame != frame) {
+                profile.FedFrame = frame;
+                // Presses are added afterwards: AddLocked may drop FeedCodes.
+                pressedCodes.Clear();
+                foreach (var code in FeedCodesLocked(profile)) FeedHeldLocked(prefix, code);
+                foreach (var code in pressedCodes) AddLocked(profile, code, 1);
             }
-            foreach (var pair in profile) {
-                if (registered == null || !registered.Contains(pair.Key)) FeedHeldLocked(prefix, pair.Key);
-            }
-            foreach (var code in pressedCodes) AddLocked(prefix, code, 1);
-            long total = 0;
-            foreach (var value in profile.Values) {
-                total += Math.Max(0, value);
-            }
-            return total > int.MaxValue ? int.MaxValue : (int)total;
+            return profile.Total > int.MaxValue ? int.MaxValue : (int)profile.Total;
         }
     }
 
@@ -114,7 +127,9 @@ public static class KvCountStore {
         if (string.IsNullOrEmpty(prefix)) return string.Empty;
         lock (gate) {
             var profile = LoadLocked(prefix);
-            profile.Clear();
+            profile.Counts.Clear();
+            profile.Total = 0;
+            profile.FeedCodes = null;
             // Re-arm previous states so currently-held keys do not instantly
             // recount on the next frame.
             if (prev.TryGetValue(prefix, out var states)) {
@@ -127,28 +142,41 @@ public static class KvCountStore {
                     states[code] = held;
                 }
             }
-            dirty.Add(prefix);
-            FlushDirtyLocked();
+            profile.Version++;
+            QueueFlushLocked(UnityEngine.Time.realtimeSinceStartup);
             return string.Empty;
         }
     }
 
-    internal static void FlushAll() {
-        lock (gate) {
-            FlushDirtyLocked();
+    /// <summary>Writes everything unsaved before returning, after any write already in progress.</summary>
+    internal static void FlushAll() => WriteUnsaved();
+
+    private static int AddLocked(Profile profile, string code, int delta) {
+        bool known = profile.Counts.TryGetValue(code, out int current);
+        if (!known) {
+            if (profile.Counts.Count >= MaxCodesPerProfile) return 0;
+            if (!profile.Codes.Contains(code)) profile.FeedCodes = null;
         }
+        int next = Math.Max(0, current + delta);
+        profile.Counts[code] = next;
+        profile.Total += next - current;
+        profile.Version++;
+        double now = UnityEngine.Time.realtimeSinceStartup;
+        if (now - lastFlush >= FlushIntervalSeconds) QueueFlushLocked(now);
+        return next;
     }
 
-    private static int AddLocked(string prefix, string code, int delta) {
-        var profile = LoadLocked(prefix);
-        if (!profile.ContainsKey(code) && profile.Count >= MaxCodesPerProfile) {
-            return profile.TryGetValue(code, out int existing) ? existing : 0;
+    // Union registered codes with anything already stored so older
+    // sidecars (which predate registration) still feed correctly.
+    private static string[] FeedCodesLocked(Profile profile) {
+        if (profile.FeedCodes == null) {
+            var union = new List<string>(profile.Codes);
+            foreach (var code in profile.Counts.Keys) {
+                if (!profile.Codes.Contains(code)) union.Add(code);
+            }
+            profile.FeedCodes = union.ToArray();
         }
-        int next = Math.Max(0, (profile.TryGetValue(code, out int current) ? current : 0) + delta);
-        profile[code] = next;
-        dirty.Add(prefix);
-        FlushThrottledLocked();
-        return next;
+        return profile.FeedCodes;
     }
 
     private static void FeedHeldLocked(string prefix, string code) {
@@ -175,63 +203,62 @@ public static class KvCountStore {
         return held && !was;
     }
 
-    private static HashSet<string> GetCodesLocked(string prefix) {
-        if (!codes.TryGetValue(prefix, out var set)) {
-            set = new HashSet<string>(StringComparer.Ordinal);
-            codes[prefix] = set;
-        }
-        return set;
-    }
-
-    private static void FlushThrottledLocked() {
-        if (dirty.Count == 0) return;
-        double now = UnityEngine.Time.realtimeSinceStartup;
-        if (now - lastFlush < FlushIntervalSeconds) return;
+    private static void QueueFlushLocked(double now) {
         lastFlush = now;
-        FlushDirtyLocked();
+        if (flushQueued) return;
+        flushQueued = true;
+        Task.Run(WriteUnsaved);
     }
 
-    private static void FlushDirtyLocked() {
-        if (dirty.Count == 0) return;
-        try {
-            Directory.CreateDirectory(Folder);
-        } catch {
-            return;
-        }
-        foreach (var prefix in dirty) {
-            try {
-                if (!counts.TryGetValue(prefix, out var profile)) continue;
-                var obj = new JObject {
-                    ["counts"] = new JObject(),
-                    ["codes"] = new JArray()
-                };
-                var countsObj = (JObject)obj["counts"];
-                foreach (var kv in profile) {
-                    countsObj[kv.Key] = Math.Max(0, kv.Value);
+    // Runs off the main thread: no Unity calls here.
+    private static void WriteUnsaved() {
+        lock (writeGate) {
+            var snapshots = new List<Snapshot>();
+            lock (gate) {
+                flushQueued = false;
+                foreach (var pair in profiles) {
+                    if (pair.Value.Version != pair.Value.SavedVersion) snapshots.Add(new Snapshot(pair.Key, pair.Value));
                 }
-                var codesArr = (JArray)obj["codes"];
-                if (codes.TryGetValue(prefix, out var set)) {
-                    foreach (var c in set.OrderBy(x => x, StringComparer.Ordinal)) {
-                        codesArr.Add(c);
-                    }
+            }
+            foreach (var snapshot in snapshots) {
+                Exception failure = null;
+                try {
+                    Directory.CreateDirectory(Path.GetDirectoryName(snapshot.Profile.Path));
+                    IO.Utility.AtomicFile.WriteAllText(snapshot.Profile.Path, Serialize(snapshot));
+                } catch (Exception e) {
+                    failure = e;
                 }
-                IO.Utility.AtomicFile.WriteAllText(SidecarPath(prefix), obj.ToString());
-            } catch (Exception e) {
-                try { MainCore.Log.Wrn($"[KeyViewer] Count save failed ({prefix}): {e.Message}"); } catch { }
+                bool report;
+                lock (gate) {
+                    // Presses since the snapshot keep the profile unsaved.
+                    if (failure == null) snapshot.Profile.SavedVersion = snapshot.Version;
+                    report = failure != null && !snapshot.Profile.SaveFailed;
+                    snapshot.Profile.SaveFailed = failure != null;
+                }
+                if (report) {
+                    try { MainCore.Log.Wrn($"[KeyViewer] Count save failed ({snapshot.Prefix}): {failure.Message}"); } catch { }
+                }
             }
         }
-        dirty.Clear();
-        lastFlush = UnityEngine.Time.realtimeSinceStartup;
     }
 
-    private static Dictionary<string, int> LoadLocked(string prefix) {
-        if (counts.TryGetValue(prefix, out var profile)) return profile;
-        profile = new Dictionary<string, int>(StringComparer.Ordinal);
-        counts[prefix] = profile;
+    private static string Serialize(Snapshot snapshot) {
+        var counts = new JObject();
+        foreach (var pair in snapshot.Counts) counts[pair.Key] = pair.Value;
+        Array.Sort(snapshot.Codes, StringComparer.Ordinal);
+        return new JObject {
+            ["counts"] = counts,
+            ["codes"] = new JArray(snapshot.Codes)
+        }.ToString();
+    }
+
+    private static Profile LoadLocked(string prefix) {
+        if (profiles.TryGetValue(prefix, out var profile)) return profile;
+        profile = new Profile { Path = SidecarPath(prefix) };
+        profiles[prefix] = profile;
         try {
-            string path = SidecarPath(prefix);
-            if (!File.Exists(path)) return profile;
-            var token = JToken.Parse(File.ReadAllText(path));
+            if (!File.Exists(profile.Path)) return profile;
+            var token = JToken.Parse(File.ReadAllText(profile.Path));
             if (token is JObject obj) {
                 // Current format first, then the legacy flat {code: count}.
                 JToken countsToken = obj["counts"] ?? token;
@@ -239,21 +266,22 @@ public static class KvCountStore {
                     foreach (var property in countsObj.Properties()) {
                         if (string.IsNullOrEmpty(property.Name)) continue;
                         try {
-                            profile[property.Name] = Math.Max(0, property.Value.Value<int>());
+                            int value = Math.Max(0, property.Value.Value<int>());
+                            profile.Counts[property.Name] = value;
+                            profile.Total += value;
                         } catch {
                             // Skip corrupt entries, keep the rest.
                         }
-                        if (profile.Count >= MaxCodesPerProfile) break;
+                        if (profile.Counts.Count >= MaxCodesPerProfile) break;
                     }
                 }
                 if (obj["codes"] is JArray codesArr) {
-                    var set = GetCodesLocked(prefix);
                     foreach (var item in codesArr) {
                         try {
                             string code = item.Value<string>()?.Trim();
                             if (string.IsNullOrEmpty(code)) continue;
-                            if (set.Count >= MaxCodesPerProfile && !set.Contains(code)) break;
-                            set.Add(code);
+                            if (profile.Codes.Count >= MaxCodesPerProfile && !profile.Codes.Contains(code)) break;
+                            profile.Codes.Add(code);
                         } catch {
                             // Skip corrupt entries, keep the rest.
                         }

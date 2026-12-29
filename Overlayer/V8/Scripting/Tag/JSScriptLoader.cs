@@ -1,5 +1,4 @@
 using Microsoft.ClearScript.V8;
-using Overlayer.Async;
 using Overlayer.Core;
 using Overlayer.Tag.Core;
 using Overlayer.V8.Scripting.Diagnostic;
@@ -75,31 +74,33 @@ public class JSScriptLoader {
                     var files = FindScripts(folderPath);
                     var currentFiles = new HashSet<string>(files);
 
-                    List<string> removedFiles = [.. _fileHashes.Keys.Where(f => !currentFiles.Contains(f))];
-                    foreach (var file in removedFiles) {
-                        UnloadScript(file);
-                        hasChanges = true;
-                    }
+                    using (TagManager.Batch()) {
+                        List<string> removedFiles = [.. _fileHashes.Keys.Where(f => !currentFiles.Contains(f))];
+                        foreach (var file in removedFiles) {
+                            UnloadScript(file);
+                            hasChanges = true;
+                        }
 
-                    foreach (var file in files) {
-                        if (IsDisabled(file)) {
-                            if (_fileHashes.ContainsKey(file)) {
-                                UnloadScript(file);
-                                hasChanges = true;
+                        foreach (var file in files) {
+                            if (IsDisabled(file)) {
+                                if (_fileHashes.ContainsKey(file)) {
+                                    UnloadScript(file);
+                                    hasChanges = true;
+                                }
+                                continue;
                             }
-                            continue;
-                        }
-                        string currentHash = TryGetFileHash(file);
-                        if (currentHash == null) {
-                            continue;
-                        }
-                        if (_fileHashes.TryGetValue(file, out var existingHash) && existingHash == currentHash) {
-                            continue;
-                        }
+                            string currentHash = TryGetFileHash(file);
+                            if (currentHash == null) {
+                                continue;
+                            }
+                            if (_fileHashes.TryGetValue(file, out var existingHash) && existingHash == currentHash) {
+                                continue;
+                            }
 
-                        UnloadScript(file);
-                        LoadScriptInternal(file, currentHash, engine);
-                        hasChanges = true;
+                            UnloadScript(file);
+                            LoadScriptInternal(file, currentHash, engine);
+                            hasChanges = true;
+                        }
                     }
 
                     if (hasChanges && syncChanges) {
@@ -119,8 +120,10 @@ public class JSScriptLoader {
             return;
         }
         lock (_syncLock) {
-            UnloadScript(filePath);
-            LoadScriptInternal(filePath, hash, engine);
+            using (TagManager.Batch()) {
+                UnloadScript(filePath);
+                LoadScriptInternal(filePath, hash, engine);
+            }
 
             SyncV8AndRecompile();
         }
@@ -182,8 +185,7 @@ public class JSScriptLoader {
 
     private static void SyncV8AndRecompile() {
         MainCore.V8.GenerateImplJs();
-        MainCore.V8.LoadImplJs();
-        MainThread.Enqueue(TextEngineUpdater.RecompileAll);
+        TextEngineUpdater.RequestRecompileAll();
     }
 
     private void UnloadScript(string filePath) {
@@ -283,8 +285,10 @@ public class JSScriptLoader {
             if (hash == null) {
                 return;
             }
-            UnloadScript(filePath);
-            LoadScriptInternal(filePath, hash, engine);
+            using (TagManager.Batch()) {
+                UnloadScript(filePath);
+                LoadScriptInternal(filePath, hash, engine);
+            }
             SyncV8AndRecompile();
         }
     }

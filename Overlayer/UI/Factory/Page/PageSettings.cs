@@ -133,7 +133,7 @@ internal static class PageSettings {
         var c = MainCore.Conf;
         unchecked {
             int h = 17;
-            static int Mix(int acc, object v) => acc * 31 + (v?.GetHashCode() ?? 0);
+            static int Mix<T>(int acc, T v) => acc * 31 + EqualityComparer<T>.Default.GetHashCode(v);
             h = Mix(h, MainCore.Tr.Language);
             h = Mix(h, c.UIScale.Value);
             h = Mix(h, c.ShowOnStartup.Value);
@@ -155,8 +155,8 @@ internal static class PageSettings {
             h = Mix(h, c.ShowInternalImages.Value);
             h = Mix(h, c.ShowInternalFonts.Value);
             h = Mix(h, c.HideTutorial.Value);
-            h = Mix(h, c.TabLabelMode.Value);
-            h = Mix(h, c.PanelFadeMode.Value);
+            h = Mix(h, (int)c.TabLabelMode.Value);
+            h = Mix(h, (int)c.PanelFadeMode.Value);
             h = Mix(h, c.ScrollEasing.Value);
             h = Mix(h, c.UIBaseColor.Value);
             h = Mix(h, c.WindowKey.Value);
@@ -166,15 +166,22 @@ internal static class PageSettings {
         }
     }
 
-    /// <summary>Per frame: picks up settings changed outside this page.</summary>
+    private static bool wasShown;
+
+    /// <summary>Per frame while the page is open: picks up settings changed outside this page.</summary>
     internal static void Tick() {
-        if (languageDropdown == null || languageDropdown.IsDisposed) {
+        bool shown = UICore.IsOpen && UICore.CurrentMenuState == (int)OriginalMenuState.Settings;
+        bool opened = shown && !wasShown;
+        wasShown = shown;
+        if (!shown || languageDropdown == null || languageDropdown.IsDisposed) {
             return;
         }
-        int signature = Signature();
-        // Not mid-drag: the control being dragged is the one changing it.
-        if (signature == syncedSignature
-            || O5Input.GetMouseButton(0) || O5Input.GetMouseButton(1) || O5Input.GetMouseButton(2)) {
+        if (Signature() == syncedSignature) {
+            return;
+        }
+        // Not mid-drag: the control being dragged is the one changing it. The click that opened
+        // the page is no drag.
+        if (!opened && (O5Input.GetMouseButton(0) || O5Input.GetMouseButton(1) || O5Input.GetMouseButton(2))) {
             return;
         }
         SyncValues();
@@ -188,52 +195,53 @@ internal static class PageSettings {
         CoreSettings defSet = new();
 
         var inputRow = O5Factory.Row(O5KitAdapters.Ctx, content.transform);
+        void Filter() {
+            string value = findInput.Value;
+            bool isBlank = string.IsNullOrWhiteSpace(value);
+            Dictionary<GameObject, bool> labelActivationMap = [];
+
+            foreach (var pair in objects.Where(pair => pair.Value.LabelRow != null)) {
+                labelActivationMap[pair.Value.LabelRow] = isBlank;
+            }
+
+            bool korean = MainCore.Conf.Language.Value == "ko-KR";
+            string normalizedQuery = SearchText.Normalize(value, korean);
+
+            foreach (var (labelLoc, valueTuple) in objects) {
+                var (labelRow, mainRow) = valueTuple;
+
+                if (labelRow == null || mainRow == null) {
+                    continue;
+                }
+
+                string normalizedTarget = labelLoc != null ? SearchText.NormalizeCached(labelLoc.Value, korean) : string.Empty;
+
+                bool isMainMatch = isBlank
+                    || (
+                        !string.IsNullOrEmpty(normalizedTarget)
+                        && normalizedTarget.Contains(normalizedQuery)
+                    );
+
+                mainRow.SetActive(isMainMatch);
+
+                if (isMainMatch) {
+                    labelActivationMap[labelRow] = true;
+                }
+            }
+
+            foreach (var kvp in labelActivationMap) {
+                kvp.Key.SetActive(kvp.Value);
+            }
+
+            LayoutRebuilder.ForceRebuildLayoutImmediate(contentRect);
+        }
+        var search = new SearchDebounce(() => {
+            if (contentRect) {
+                Filter();
+            }
+        });
         findInput =
-        O5Factory.Input(O5KitAdapters.Ctx, inputRow, "search_find", new O5InputOptions { OnChanged = value => {
-                bool isBlank = string.IsNullOrWhiteSpace(value);
-                Dictionary<GameObject, bool> labelActivationMap = [];
-
-                foreach (var pair in objects.Where(pair => pair.Value.LabelRow != null)) {
-                    labelActivationMap[pair.Value.LabelRow] = isBlank;
-                }
-
-                string normalizedQuery = StringUtils.Normalize(value);
-
-                if (MainCore.Conf.Language.Value == "ko-KR") {
-                    normalizedQuery = StringUtils.NormalizeToHangulChosung(normalizedQuery);
-                }
-
-                foreach (var (labelLoc, valueTuple) in objects) {
-                    var (labelRow, mainRow) = valueTuple;
-
-                    if (labelRow == null || mainRow == null) {
-                        continue;
-                    }
-
-                    string normalizedTarget = labelLoc != null ? StringUtils.Normalize(labelLoc.Value) : string.Empty;
-                    if (MainCore.Conf.Language.Value == "ko-KR" && !string.IsNullOrEmpty(normalizedTarget)) {
-                        normalizedTarget = StringUtils.NormalizeToHangulChosung(normalizedTarget);
-                    }
-
-                    bool isMainMatch = isBlank
-                        || (
-                            !string.IsNullOrEmpty(normalizedTarget)
-                            && normalizedTarget.Contains(normalizedQuery)
-                        );
-
-                    mainRow.SetActive(isMainMatch);
-
-                    if (isMainMatch) {
-                        labelActivationMap[labelRow] = true;
-                    }
-                }
-
-                foreach (var kvp in labelActivationMap) {
-                    kvp.Key.SetActive(kvp.Value);
-                }
-
-                LayoutRebuilder.ForceRebuildLayoutImmediate(contentRect);
-            }, Placeholder = "Find", Icon = MainCore.Icons.Get(UIIcon.MagnifyingGlass) });
+        O5Factory.Input(O5KitAdapters.Ctx, inputRow, "search_find", new O5InputOptions { OnChanged = search.Changed, Placeholder = "Find", Icon = MainCore.Icons.Get(UIIcon.MagnifyingGlass) });
         findInput.Placeholder.gameObject.AddComponent<TextLocalization>().Init("FIND", "Find");
         findInput.InputField.characterLimit = 22;
 
@@ -1222,4 +1230,72 @@ internal static class PageSettings {
             refresh();
         }
     }
+}
+
+/// <summary>Runs a page search once typing pauses. Clearing the box applies at once.</summary>
+internal sealed class SearchDebounce(Action apply) {
+    private const float Delay = 0.12f;
+    private float due;
+    private bool pending, pumping;
+
+    public void Changed(string value) {
+        if (string.IsNullOrWhiteSpace(value) || !RenderPump.UpdatesConfirmed) {
+            pending = false;
+            apply();
+            return;
+        }
+        due = Time.unscaledTime + Delay;
+        pending = true;
+        if (!pumping) {
+            pumping = true;
+            MainThread.Enqueue(Pump);
+        }
+    }
+
+    /// <summary>The results were just brought up to date some other way.</summary>
+    public void Cancel() => pending = false;
+
+    private void Pump() {
+        if (pending && Time.unscaledTime < due) {
+            MainThread.Enqueue(Pump);
+            return;
+        }
+        pumping = false;
+        if (pending) {
+            pending = false;
+            apply();
+        }
+    }
+}
+
+/// <summary>Search forms of UI text: letters and digits in lower case, Korean as initial consonants.</summary>
+internal static class SearchText {
+    private static readonly Dictionary<string, string> cache = new(StringComparer.Ordinal);
+    private static bool cacheKorean;
+
+    public static string Normalize(string text, bool korean) {
+        if (string.IsNullOrWhiteSpace(text)) {
+            return string.Empty;
+        }
+        string normalized = StringUtils.Normalize(text);
+        return korean ? StringUtils.NormalizeToHangulChosung(normalized) : normalized;
+    }
+
+    /// <summary>For the searched texts, which every search goes through again.</summary>
+    public static string NormalizeCached(string text, bool korean) {
+        if (string.IsNullOrEmpty(text)) {
+            return string.Empty;
+        }
+        if (korean != cacheKorean) {
+            cacheKorean = korean;
+            cache.Clear();
+        }
+        if (!cache.TryGetValue(text, out string normalized)) {
+            cache[text] = normalized = Normalize(text, korean);
+        }
+        return normalized;
+    }
+
+    /// <summary>Drops the texts of the previous language.</summary>
+    public static void Reset() => cache.Clear();
 }

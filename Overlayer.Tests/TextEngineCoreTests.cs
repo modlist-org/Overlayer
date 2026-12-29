@@ -47,9 +47,13 @@ public sealed class TextEngineCoreTests {
             engine.Segments[0].Replacer.Getter = () => "1";
             var buffer = new char[64];
             for (int i = 0; i < 1000; i++) engine.RenderTo(buffer);
-            long before = GC.GetAllocatedBytesForCurrentThread();
-            for (int i = 0; i < 10000; i++) engine.RenderTo(buffer);
-            long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            // A collection caused by a parallel test adds a few KB to the counter once, whatever this thread does.
+            long allocated = long.MaxValue;
+            for (int round = 0; round < 5; round++) {
+                long before = GC.GetAllocatedBytesForCurrentThread();
+                for (int i = 0; i < 10000; i++) engine.RenderTo(buffer);
+                allocated = Math.Min(allocated, GC.GetAllocatedBytesForCurrentThread() - before);
+            }
             Assert.Equal(0, allocated);
             Assert.Equal("1", engine.Get());
 
@@ -62,6 +66,21 @@ public sealed class TextEngineCoreTests {
             Assert.Equal(3, engine.RenderTo(buffer));
             Assert.Equal("2:3", new string(buffer, 0, 3));
         } finally { engine.Dispose(); }
+    }
+
+    [Fact]
+    public async Task TextFromBeforeStaysWhileTheNextCompiles() {
+        using var engine = new TextEngineCore { Text = "old:{One}" };
+        await Ready(engine);
+        engine.Segments[0].Replacer.Getter = () => "1";
+        Assert.Equal("old:1", engine.Get());
+        for (int i = 0; i < 50; i++) {
+            engine.Text = "new" + i + ":{One}";
+            // Either still the one from before or already the next, never the loading text.
+            Assert.Matches("^(old|new).*:", engine.Get());
+        }
+        await Ready(engine);
+        Assert.StartsWith("new49:", engine.Get());
     }
 
     private static async Task Ready(TextEngineCore engine) {

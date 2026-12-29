@@ -106,7 +106,16 @@ public sealed class OvGraphComponent : MaskableGraphic {
     }
 #endif
 
+    // Samples were added while nothing of the graph showed.
+    private bool meshOutdated;
+
+    private bool IsVisible => canvasRenderer != null && !canvasRenderer.cull && canvasRenderer.GetInheritedAlpha() > 0f;
+
     private void Update() {
+        if (meshOutdated && IsVisible) {
+            meshOutdated = false;
+            SetVerticesDirty();
+        }
         float now = Time.realtimeSinceStartup;
         float interval = Math.Max(0.01f, Window) / Math.Max(8, Samples);
         if (now - lastPushTime < interval) {
@@ -120,7 +129,11 @@ public sealed class OvGraphComponent : MaskableGraphic {
         history.Push(new Vector2(now, value));
         float keep = Math.Max(Math.Max(0.01f, Window), 60f);
         history.TrimBefore(now - keep);
-        SetVerticesDirty();
+        if (IsVisible) {
+            SetVerticesDirty();
+        } else {
+            meshOutdated = true;
+        }
     }
 
     private void EnsureFunc() {
@@ -162,6 +175,52 @@ public sealed class OvGraphComponent : MaskableGraphic {
 #endif
     override void OnPopulateMesh(VertexHelper vh) {
         vh.Clear();
+        vertices.Clear();
+        indices.Clear();
+        BuildMesh();
+#if ML && IL2CPP
+        foreach (var vertex in vertices) {
+            vh.AddVert(vertex);
+        }
+        for (int i = 0; i < indices.Count; i += 3) {
+            vh.AddTriangle(indices[i], indices[i + 1], indices[i + 2]);
+        }
+#else
+        if (vertices.Count > 0) {
+            vh.AddUIVertexStream(vertices, indices);
+        }
+#endif
+    }
+
+    // Handed over in one call: each AddVert appends to eight lists.
+    private readonly List<UIVertex> vertices = [];
+    private readonly List<int> indices = [];
+
+    private void AddQuad(ref UIVertex vert, Vector3 a, Vector3 b, Vector3 c, Vector3 d) {
+        int first = vertices.Count;
+        vert.position = a; vertices.Add(vert);
+        vert.position = b; vertices.Add(vert);
+        vert.position = c; vertices.Add(vert);
+        vert.position = d; vertices.Add(vert);
+        AddTriangle(first, first + 1, first + 2);
+        AddTriangle(first, first + 2, first + 3);
+    }
+
+    private void AddTriangle(int a, int b, int c) {
+        indices.Add(a);
+        indices.Add(b);
+        indices.Add(c);
+    }
+
+    private void AddQuads(ref UIVertex vert, int count) {
+        for (int i = 0; i < count; i++) {
+            ref readonly var quad = ref _quadBuffer[i];
+            AddQuad(ref vert, new Vector3(quad.P0.X, quad.P0.Y), new Vector3(quad.P1.X, quad.P1.Y),
+                new Vector3(quad.P2.X, quad.P2.Y), new Vector3(quad.P3.X, quad.P3.Y));
+        }
+    }
+
+    private void BuildMesh() {
         Rect rect = rectTransform.rect;
         if (rect.width <= 0f || rect.height <= 0f) {
             return;
@@ -204,14 +263,8 @@ public sealed class OvGraphComponent : MaskableGraphic {
             }
             Vector2 n = new(-dir.y, dir.x);
             n *= width * 0.5f / n.magnitude;
-            int baseIndex = vh.currentVertCount;
             vert.color = color;
-            vert.position = a - n; vh.AddVert(vert);
-            vert.position = a + n; vh.AddVert(vert);
-            vert.position = b + n; vh.AddVert(vert);
-            vert.position = b - n; vh.AddVert(vert);
-            vh.AddTriangle(baseIndex, baseIndex + 1, baseIndex + 2);
-            vh.AddTriangle(baseIndex, baseIndex + 2, baseIndex + 3);
+            AddQuad(ref vert, a - n, a + n, b + n, b - n);
         }
 
         if (ShowGrid) {
@@ -255,17 +308,8 @@ public sealed class OvGraphComponent : MaskableGraphic {
         if (ShowFill) {
             int fillCount = Native.OvVertexBuilder.BuildGraphFillQuads(
                 _pointBuffer.AsSpan(0, bufferCount), xform, rect.yMin, _quadBuffer);
-            for (int i = 0; i < fillCount; i++) {
-                ref readonly var quad = ref _quadBuffer[i];
-                int baseIndex = vh.currentVertCount;
-                vert.color = FillColor;
-                vert.position = new Vector3(quad.P0.X, quad.P0.Y); vh.AddVert(vert);
-                vert.position = new Vector3(quad.P1.X, quad.P1.Y); vh.AddVert(vert);
-                vert.position = new Vector3(quad.P2.X, quad.P2.Y); vh.AddVert(vert);
-                vert.position = new Vector3(quad.P3.X, quad.P3.Y); vh.AddVert(vert);
-                vh.AddTriangle(baseIndex, baseIndex + 1, baseIndex + 2);
-                vh.AddTriangle(baseIndex, baseIndex + 2, baseIndex + 3);
-            }
+            vert.color = FillColor;
+            AddQuads(ref vert, fillCount);
         }
 
         if (ShowAxes) {
@@ -292,31 +336,22 @@ public sealed class OvGraphComponent : MaskableGraphic {
                 drawStart = new Vector2((_quadBuffer[0].P0.X + _quadBuffer[0].P1.X) * 0.5f, (_quadBuffer[0].P0.Y + _quadBuffer[0].P1.Y) * 0.5f);
             }
 
-            for (int q = 0; q < quadCount; q++) {
-                ref readonly var quad = ref _quadBuffer[q];
-                int baseIndex = vh.currentVertCount;
-                vert.color = LineColor;
-                vert.position = new Vector3(quad.P0.X, quad.P0.Y); vh.AddVert(vert);
-                vert.position = new Vector3(quad.P1.X, quad.P1.Y); vh.AddVert(vert);
-                vert.position = new Vector3(quad.P2.X, quad.P2.Y); vh.AddVert(vert);
-                vert.position = new Vector3(quad.P3.X, quad.P3.Y); vh.AddVert(vert);
-                vh.AddTriangle(baseIndex, baseIndex + 1, baseIndex + 2);
-                vh.AddTriangle(baseIndex, baseIndex + 2, baseIndex + 3);
-            }
+            vert.color = LineColor;
+            AddQuads(ref vert, quadCount);
         }
 
         void Cap(Vector2 p) {
-            int baseIndex = vh.currentVertCount;
+            int baseIndex = vertices.Count;
             vert.color = LineColor;
             const int capSegs = 6;
-            vert.position = p; vh.AddVert(vert);
+            vert.position = p; vertices.Add(vert);
             for (int i = 0; i <= capSegs; i++) {
                 float a = i / (float)capSegs * (float)Math.PI * 2f;
                 vert.position = p + new Vector2(Mathf.Cos(a) * half, Mathf.Sin(a) * half);
-                vh.AddVert(vert);
+                vertices.Add(vert);
             }
             for (int i = 1; i <= capSegs; i++) {
-                vh.AddTriangle(baseIndex, baseIndex + i, baseIndex + i + 1);
+                AddTriangle(baseIndex, baseIndex + i, baseIndex + i + 1);
             }
         }
 

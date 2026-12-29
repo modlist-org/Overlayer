@@ -12,6 +12,7 @@ public sealed class ClrAccess {
     private readonly Dictionary<(string, string), Action<object, object>> staticSetters = [];
     // ponytail: key joins arg type names (one string alloc per Create), still far cheaper than recompiling the ctor lambda.
     private readonly Dictionary<(string, string), Func<object[], object>> creators = [];
+    private readonly Dictionary<(Type, string), Type> memberTypes = [];
     private readonly object gate = new();
 
     public sealed class ClrMember {
@@ -162,7 +163,16 @@ public sealed class ClrAccess {
         Utility.Access.SafeAccess.TryWrite(targetOrTypeName, member, Coerce(MemberType(targetOrTypeName.GetType(), member), value));
     }
 
-    private static Type MemberType(Type type, string member) {
+    private Type MemberType(Type type, string member) {
+        lock (gate) {
+            if (memberTypes.TryGetValue((type, member), out var cached)) {
+                return cached;
+            }
+            return memberTypes[(type, member)] = FindMemberType(type, member);
+        }
+    }
+
+    private static Type FindMemberType(Type type, string member) {
         const BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static;
         for (Type t = type; t != null; t = t.BaseType) {
             var field = t.GetField(member, flags);

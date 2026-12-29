@@ -1,5 +1,4 @@
 using Microsoft.ClearScript.V8;
-using Overlayer.Async;
 using Overlayer.Compat.Interface;
 using Overlayer.Core;
 using static Overlayer.Overlay.OvObject;
@@ -128,7 +127,7 @@ public class V8Manager : IRuntimeService {
                 MainCore.Log.Err($"[{nameof(V8Manager)}] Script load failed: {e.Message}");
             }
             await Task.Run(() => GenerateImplJs(force: false)).ConfigureAwait(false);
-            MainThread.Enqueue(TextEngineUpdater.RecompileAll);
+            TextEngineUpdater.RequestRecompileAll();
         } finally {
             _reloadGate.Release();
         }
@@ -264,7 +263,7 @@ public class V8Manager : IRuntimeService {
             }
         }
         await Task.Run(() => GenerateImplJs(false)).ConfigureAwait(false);
-        MainThread.Enqueue(TextEngineUpdater.RecompileAll);
+        TextEngineUpdater.RequestRecompileAll();
         OnScriptsReloaded?.Invoke();
     }
 
@@ -278,7 +277,15 @@ public class V8Manager : IRuntimeService {
         }
     }
 
+    // Two threads may generate at once. The later one has seen every tag of the earlier one, so its result stays.
+    private long _implTicket;
+    private long _implExecuted;
+    private long _implWritten;
+    private readonly object _implFileLock = new();
+
+    /// <summary>Runs the tags' global functions in the engine and writes them to <see cref="ImplFilePath"/>.</summary>
     public void GenerateImplJs(bool force = false) {
+        long ticket = Interlocked.Increment(ref _implTicket);
         var tags = TagManager.GetAllTags();
         var jsContent = BuildImplJsContent(tags);
         var dtsContent = BuildImplDtsContent(tags);
@@ -287,28 +294,40 @@ public class V8Manager : IRuntimeService {
             if (_engine == null) {
                 return;
             }
-            try {
-                bool jsUpToDate = !force && File.Exists(ImplFilePath) &&
-                    File.ReadAllText(ImplFilePath) == jsContent;
-                if (jsUpToDate) {
-                    _engine.Execute(jsContent);
-                } else {
-                    File.WriteAllText(ImplFilePath, jsContent);
-                    _engine.Execute(jsContent);
-                    MainCore.Log.Msg($"[{nameof(V8Manager)}] {ImplFileName} changed, synced and loaded.");
-                }
-
-                if (!string.IsNullOrEmpty(ImplDtsFilePath)) {
-                    bool dtsUpToDate = !force && File.Exists(ImplDtsFilePath) &&
-                        File.ReadAllText(ImplDtsFilePath) == dtsContent;
-                    if (!dtsUpToDate) {
-                        File.WriteAllText(ImplDtsFilePath, dtsContent);
-                        MainCore.Log.Msg($"[{nameof(V8Manager)}] {ImplDtsFileName} changed, synced.");
-                    }
-                }
-            } catch (Exception ex) {
-                MainCore.Log.Err($"[{nameof(V8Manager)}] Failed to sync {ImplFileName}: {ex.Message}");
+            if (ticket < _implExecuted) {
+                return;
             }
+            _implExecuted = ticket;
+            try {
+                _engine.Execute(jsContent);
+            } catch (Exception ex) {
+                MainCore.Log.Err($"[{nameof(V8Manager)}] Failed to load {ImplFileName}: {ex.Message}");
+            }
+        }
+
+        // The files are only for editors. Texts wait for the engine lock, so nothing may take it in here.
+        lock (_implFileLock) {
+            if (ticket < _implWritten) {
+                return;
+            }
+            _implWritten = ticket;
+            SyncImplFile(ImplFilePath, jsContent, force);
+            SyncImplFile(ImplDtsFilePath, dtsContent, force);
+        }
+    }
+
+    private static void SyncImplFile(string path, string content, bool force) {
+        if (string.IsNullOrEmpty(path)) {
+            return;
+        }
+        try {
+            if (!force && File.Exists(path) && File.ReadAllText(path) == content) {
+                return;
+            }
+            File.WriteAllText(path, content);
+            MainCore.Log.Msg($"[{nameof(V8Manager)}] {Path.GetFileName(path)} changed, synced.");
+        } catch (Exception ex) {
+            MainCore.Log.Err($"[{nameof(V8Manager)}] Failed to sync {Path.GetFileName(path)}: {ex.Message}");
         }
     }
 
@@ -316,11 +335,43 @@ public class V8Manager : IRuntimeService {
 
     private string BuildImplDtsContent(IEnumerable<TagCore> tags) => ImplJsGenerator.BuildDts(tags);
 
-    private readonly Dictionary<string, (V8ScriptEngine Engine, V8Script Script, string Error)> _fxScriptCache = [];
-    private readonly Dictionary<string, string> _fxRuntimeErrors = [];
-    private readonly Dictionary<string, long> _fxTimeoutBackoff = [];
-    // A script that keeps throwing is retried a few times a second, not every frame.
-    private readonly Dictionary<string, (int Count, long RetryAt)> _fxErrorStreaks = [];
+    private const int FxCacheSize = 256;
+    // Scripts still in use may exceed FxCacheSize: evicting those would compile all of them every frame.
+    private const int FxCacheLimit = 4096;
+    private static readonly long FxIdleTicks = 10 * Stopwatch.Frequency;
+
+    private sealed class FxEntry(string code) {
+        public readonly string Code = code;
+        public bool Compiled;
+        public V8Script Script;
+        public string Error;
+        /// <summary>Null while the script runs without errors.</summary>
+        public FxFailure Failure;
+        public long UsedAt;
+        public bool Evicted;
+        public LinkedListNode<FxEntry> Node;
+    }
+
+    private sealed class FxFailure {
+        public string Message;
+        /// <summary>A script that keeps throwing is retried a few times a second, not every frame.</summary>
+        public int ErrorStreak;
+        /// <summary>UTC ticks until which the script does not run.</summary>
+        public long BlockedUntil;
+    }
+
+    // The same text object comes back every frame, and hashing long Fx code is not free.
+    private sealed class ReferenceComparer : IEqualityComparer<string> {
+        public bool Equals(string x, string y) => ReferenceEquals(x, y);
+        public int GetHashCode(string text) => System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(text);
+    }
+
+    // All guarded by _engineLock.
+    private readonly Dictionary<string, FxEntry> _fxByReference = new(new ReferenceComparer());
+    private readonly Dictionary<string, FxEntry> _fxScripts = new(StringComparer.Ordinal);
+    private readonly LinkedList<FxEntry> _fxRecent = new();
+    // Kept when a script is evicted, or it would run into its next timeout at once.
+    private readonly Dictionary<string, FxFailure> _fxFailures = new(StringComparer.Ordinal);
 
     private static readonly long FxTimeoutTicks = (long)(FxScriptTimeoutMilliseconds * 0.001 * Stopwatch.Frequency);
     private Thread _watchdogThread;
@@ -331,28 +382,66 @@ public class V8Manager : IRuntimeService {
     private volatile bool _evalTimedOut;
     private long _evalSeq;
 
-    private (V8Script Script, string Error) CompileFx(string code) {
-        if (_engine == null) {
-            return (null, "V8 engine unavailable");
+    /// <summary>The cached script of a text. Caller must hold <see cref="_engineLock"/>.</summary>
+    private FxEntry GetFx(string code) {
+        long now = Stopwatch.GetTimestamp();
+        if (!_fxByReference.TryGetValue(code, out var entry) || entry.Evicted) {
+            if (!_fxScripts.TryGetValue(code, out entry)) {
+                EvictFxScripts(now);
+                entry = new FxEntry(code);
+                _fxFailures.TryGetValue(code, out entry.Failure);
+                entry.Node = _fxRecent.AddFirst(entry);
+                _fxScripts[code] = entry;
+            }
+            if (_fxByReference.Count >= FxCacheLimit) {
+                _fxByReference.Clear();
+            }
+            _fxByReference[code] = entry;
         }
-        if (_fxScriptCache.TryGetValue(code, out var cached) && ReferenceEquals(cached.Engine, _engine)) {
-            return (cached.Script, cached.Error);
+        entry.UsedAt = now;
+        if (_fxRecent.First != entry.Node) {
+            _fxRecent.Remove(entry.Node);
+            _fxRecent.AddFirst(entry.Node);
         }
+        return entry;
+    }
 
-        V8Script script = null;
-        string error = null;
+    private void EvictFxScripts(long now) {
+        bool evicted = false;
+        while (_fxScripts.Count >= FxCacheSize) {
+            var oldest = _fxRecent.Last.Value;
+            if (_fxScripts.Count < FxCacheLimit && now - oldest.UsedAt < FxIdleTicks) {
+                break;
+            }
+            _fxRecent.RemoveLast();
+            _fxScripts.Remove(oldest.Code);
+            oldest.Evicted = evicted = true;
+            DisposeFx(oldest);
+        }
+        if (evicted) {
+            // Several text objects may lead to one script.
+            _fxByReference.Clear();
+        }
+    }
+
+    private static void DisposeFx(FxEntry entry) {
         try {
-            script = _engine.Compile(code);
+            entry.Script?.Dispose();
+        } catch {
+        }
+        entry.Script = null;
+    }
+
+    private void CompileFx(FxEntry entry) {
+        if (entry.Compiled) {
+            return;
+        }
+        entry.Compiled = true;
+        try {
+            entry.Script = _engine.Compile(entry.Code);
         } catch (Exception ex) {
-            error = ex.Message;
+            entry.Error = ex.Message;
         }
-
-        if (_fxScriptCache.Count > 256) {
-            ClearFxScriptCache();
-        }
-
-        _fxScriptCache[code] = (_engine, script, error);
-        return (script, error);
     }
 
     public string GetFxCompileError(string code) {
@@ -366,7 +455,9 @@ public class V8Manager : IRuntimeService {
             }
 
             try {
-                return CompileFx(code).Error;
+                var entry = GetFx(code);
+                CompileFx(entry);
+                return entry.Error;
             } catch {
                 return null;
             }
@@ -385,37 +476,22 @@ public class V8Manager : IRuntimeService {
             }
 
             try {
-                if (IsBackedOff(code)) {
+                var entry = GetFx(code);
+                if (entry.Failure != null && DateTime.UtcNow.Ticks < entry.Failure.BlockedUntil) {
                     return false;
                 }
 
-                var compiled = CompileFx(code);
-                if (compiled.Script == null) {
+                CompileFx(entry);
+                if (entry.Script == null) {
                     return false;
                 }
 
-                return RunGuarded(code, _engine, compiled.Script, out result);
+                return RunGuarded(entry, _engine, out result);
             } catch {
                 result = null;
                 return false;
             }
         }
-    }
-
-    private bool IsBackedOff(string code) {
-        // Usually nothing failed, and hashing long Fx code is not free.
-        if (_fxTimeoutBackoff.Count > 0) {
-            if (_fxTimeoutBackoff.TryGetValue(code, out var bannedUntil)
-                && DateTime.UtcNow.Ticks < bannedUntil) {
-                return true;
-            }
-
-            _fxTimeoutBackoff.Remove(code);
-        }
-        return _fxErrorStreaks.Count > 0
-            && _fxErrorStreaks.TryGetValue(code, out var streak)
-            && streak.Count >= FxErrorStreakLimit
-            && DateTime.UtcNow.Ticks < streak.RetryAt;
     }
 
     private void EnsureWatchdogStarted() {
@@ -449,7 +525,7 @@ public class V8Manager : IRuntimeService {
         }
     }
 
-    private bool RunGuarded(string code, V8ScriptEngine engine, V8Script script, out object result) {
+    private bool RunGuarded(FxEntry entry, V8ScriptEngine engine, out object result) {
         result = null;
         EnsureWatchdogStarted();
 
@@ -460,13 +536,13 @@ public class V8Manager : IRuntimeService {
         Volatile.Write(ref _evalActiveStart, Stopwatch.GetTimestamp());
 
         try {
-            result = engine.Evaluate(script);
+            result = engine.Evaluate(entry.Script);
         } catch (Exception ex) {
             result = null;
             if (_evalTimedOut) {
-                RecordTimeout(code);
+                RecordTimeout(entry);
             } else {
-                RecordRuntimeError(code, ex.Message);
+                RecordRuntimeError(entry, ex.Message);
             }
 
             return false;
@@ -477,61 +553,63 @@ public class V8Manager : IRuntimeService {
 
         if (_evalTimedOut) {
             result = null;
-            RecordTimeout(code);
+            RecordTimeout(entry);
             return false;
         }
 
-        if (_fxTimeoutBackoff.Count > 0) _fxTimeoutBackoff.Remove(code);
-        if (_fxErrorStreaks.Count > 0) _fxErrorStreaks.Remove(code);
-        if (_fxRuntimeErrors.Count > 0) _fxRuntimeErrors.Remove(code);
+        if (entry.Failure != null) {
+            entry.Failure = null;
+            _fxFailures.Remove(entry.Code);
+        }
         return result != null;
     }
 
-    private void RecordRuntimeError(string code, string message) {
-        try {
-            message ??= "error";
-            int newline = message.IndexOf('\n');
-            if (newline >= 0) {
-                message = message[..newline];
+    private FxFailure GetFailure(FxEntry entry) {
+        if (entry.Failure != null) {
+            return entry.Failure;
+        }
+        if (_fxFailures.Count >= FxCacheSize) {
+            // Those that wait stay, whatever their number.
+            long now = DateTime.UtcNow.Ticks;
+            foreach (string code in _fxFailures.Where(f => f.Value.BlockedUntil <= now).Select(f => f.Key).ToArray()) {
+                _fxFailures.Remove(code);
+                if (_fxScripts.TryGetValue(code, out var other)) {
+                    other.Failure = null;
+                }
             }
+        }
+        return _fxFailures[entry.Code] = entry.Failure = new FxFailure();
+    }
 
-            if (message.Length > 200) {
-                message = message[..200];
-            }
+    private void RecordRuntimeError(FxEntry entry, string message) {
+        message ??= "error";
+        int newline = message.IndexOf('\n');
+        if (newline >= 0) {
+            message = message[..newline];
+        }
 
-            if (_fxRuntimeErrors.Count > 256) {
-                _fxRuntimeErrors.Clear();
-            }
+        if (message.Length > 200) {
+            message = message[..200];
+        }
 
-            _fxRuntimeErrors[code] = message;
-
-            if (_fxErrorStreaks.Count > 256) {
-                _fxErrorStreaks.Clear();
-            }
-            _fxErrorStreaks.TryGetValue(code, out var streak);
-            _fxErrorStreaks[code] = (Math.Min(streak.Count + 1, FxErrorStreakLimit),
-                DateTime.UtcNow.Ticks + FxErrorRetryMilliseconds * TimeSpan.TicksPerMillisecond);
-        } catch {
+        var failure = GetFailure(entry);
+        failure.Message = message;
+        failure.ErrorStreak = Math.Min(failure.ErrorStreak + 1, FxErrorStreakLimit);
+        if (failure.ErrorStreak == FxErrorStreakLimit) {
+            failure.BlockedUntil = DateTime.UtcNow.Ticks + FxErrorRetryMilliseconds * TimeSpan.TicksPerMillisecond;
         }
     }
 
-    private void RecordTimeout(string code) {
-        try {
-            _fxTimeoutBackoff[code] = DateTime.UtcNow.Ticks + FxScriptBackoffMilliseconds * 10000L;
-            if (_fxTimeoutBackoff.Count > 256) {
-                _fxTimeoutBackoff.Clear();
-            }
+    private void RecordTimeout(FxEntry entry) {
+        var failure = GetFailure(entry);
+        failure.BlockedUntil = DateTime.UtcNow.Ticks + FxScriptBackoffMilliseconds * TimeSpan.TicksPerMillisecond;
+        failure.Message = $"Script timed out after {FxScriptTimeoutMilliseconds}ms.";
 
-            string preview = code.Replace('\n', ' ');
-            if (preview.Length > 120) {
-                preview = preview[..120];
-            }
-
-            _fxRuntimeErrors[code] =
-                $"Script timed out after {FxScriptTimeoutMilliseconds}ms.";
-            MainCore.Log.Wrn($"[{nameof(V8Manager)}] Fx script timed out after {FxScriptTimeoutMilliseconds}ms, cooling down: {preview}");
-        } catch {
+        string preview = entry.Code.Replace('\n', ' ');
+        if (preview.Length > 120) {
+            preview = preview[..120];
         }
+        MainCore.Log.Wrn($"[{nameof(V8Manager)}] Fx script timed out after {FxScriptTimeoutMilliseconds}ms, cooling down: {preview}");
     }
 
     public string GetFxRuntimeError(string code) {
@@ -540,44 +618,20 @@ public class V8Manager : IRuntimeService {
         }
 
         lock (_engineLock) {
-            try {
-                if (_fxRuntimeErrors.TryGetValue(code, out var message)) {
-                    return message;
-                }
-            } catch {
-            }
-
-            return null;
+            return _fxFailures.TryGetValue(code, out var failure) ? failure.Message : null;
         }
     }
 
     private void ClearFxScriptCache() {
-        foreach (var entry in _fxScriptCache.Values) {
-            try {
-                entry.Script?.Dispose();
-            } catch {
-            }
+        foreach (var entry in _fxScripts.Values) {
+            entry.Evicted = true;
+            DisposeFx(entry);
         }
 
-        _fxScriptCache.Clear();
-        _fxRuntimeErrors.Clear();
-        _fxTimeoutBackoff.Clear();
-        _fxErrorStreaks.Clear();
-    }
-
-    public void LoadImplJs() {
-        lock (_engineLock) {
-            if (_engine == null) {
-                return;
-            }
-            if (File.Exists(ImplFilePath)) {
-                try {
-                    _engine.Execute(File.ReadAllText(ImplFilePath));
-                } catch (Exception ex) {
-                    MainCore.Log.Wrn($"[{nameof(V8Manager)}] Load failed: {ex.Message}");
-                }
-            }
-        }
+        _fxByReference.Clear();
+        _fxScripts.Clear();
+        _fxRecent.Clear();
+        _fxFailures.Clear();
     }
 
     public void ReloadScriptFile(string filePath) {
@@ -773,6 +827,7 @@ public class V8Manager : IRuntimeService {
             _engine?.Dispose();
             _engine = null;
         }
+        _prefs?.Flush();
         try {
             _reloadGate.Dispose();
         } catch {

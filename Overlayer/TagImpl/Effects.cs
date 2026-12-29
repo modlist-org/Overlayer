@@ -2,6 +2,7 @@ using O5Kit.Core;
 using Overlayer.Tag.Core;
 using Overlayer.UI.Easing;
 using Overlayer.Utility;
+using System.Runtime.CompilerServices;
 using UnityEngine;
 
 namespace Overlayer.TagImpl;
@@ -15,8 +16,8 @@ public static class Effects {
 
     private sealed class AnimationStates {
         internal readonly Dictionary<string, AnimationState> Shared = [];
-        // By LocalTagSet.Id.
-        internal readonly Dictionary<long, Dictionary<string, AnimationState>> Local = [];
+        // Go away with their tags: a text gets another set whenever those change.
+        internal readonly ConditionalWeakTable<LocalTagSet, Dictionary<string, AnimationState>> Local = new();
     }
 
     private static readonly AnimationStates easedValues = new();
@@ -176,15 +177,13 @@ public static class Effects {
     private static int ToByte(float channel) => Mathf.Clamp(Mathf.RoundToInt(channel * 255f), 0, 255);
 #endif
 
-    internal static bool TryColorRangeProgress(string tagName, double minimum, double maximum, string ease, out float progress)
-        => TryColorRangeProgress(tagName, minimum, maximum, ResolveEase(ease), out progress);
-
     private static bool TryColorRangeProgress(string tagName, double minimum, double maximum, Ease ease, out float progress) {
         progress = 0f;
-        if (!TryReadNumber(tagName, out double value)) {
-            return false;
-        }
+        return TryReadNumber(tagName, out double value) && TryColorRangeProgress(value, minimum, maximum, ease, out progress);
+    }
 
+    private static bool TryColorRangeProgress(double value, double minimum, double maximum, Ease ease, out float progress) {
+        progress = 0f;
         if (maximum <= minimum) {
             return true;
         }
@@ -204,7 +203,11 @@ public static class Effects {
             return defaultSize;
         }
 
-        AnimationState state = GetState(movingValues, tagName, value);
+        return MovingMan(GetState(movingValues, tagName, value), value, startSize, endSize, defaultSize, speed, invert, ease);
+    }
+
+    private static double MovingMan(AnimationState state, double value, double startSize, double endSize, double defaultSize,
+        double speed, bool invert, Ease ease) {
         double now = UnityEngine.Time.realtimeSinceStartup * 1000d;
         if (value != state.Target) {
             state.Target = value;
@@ -220,12 +223,71 @@ public static class Effects {
         return startSize + ((endSize - startSize) * eased);
     }
 
-    private static AnimationState GetState(AnimationStates all, string key, double value) {
-        var states = all.Shared;
-        // A text with its own tags (a HUD preview with made-up values) animates on its own.
-        if (LocalTagSet.Current is { } locals && !all.Local.TryGetValue(locals.Id, out states)) {
-            all.Local[locals.Id] = states = [];
+    /// <summary>
+    /// The effect of one component. Names are looked up only when they, the tags or the saved eases change, not every frame.
+    /// </summary>
+    internal sealed class Bound {
+        private string tagName;
+        private NumberSource source;
+        private object tags;
+        private TagCore tag;
+        // Shared by every component with this tag, as with the tag {MovingMan}.
+        private AnimationState moving;
+        private string easeName;
+        private int easeVersion = -1;
+        private Ease ease;
+
+        public double MovingMan(string tagName, double startSize, double endSize, double defaultSize, double speed, bool invert, string ease) {
+            if (!TryRead(tagName, out double value)) {
+                return defaultSize;
+            }
+            moving ??= GetState(movingValues, tagName, value);
+            return Effects.MovingMan(moving, value, startSize, endSize, defaultSize, speed, invert, Resolve(ease));
         }
+
+        public bool TryColorRangeProgress(string tagName, double minimum, double maximum, string ease, out float progress) {
+            progress = 0f;
+            return TryRead(tagName, out double value)
+                && Effects.TryColorRangeProgress(value, minimum, maximum, Resolve(ease), out progress);
+        }
+
+        private Ease Resolve(string name) {
+            int version = EaseLibrary.Version;
+            if (version != easeVersion || !string.Equals(name, easeName)) {
+                ease = ResolveEase(name);
+                easeName = name;
+                easeVersion = version;
+            }
+            return ease;
+        }
+
+        private bool TryRead(string name, out double value) {
+            value = 0;
+            if (name == null) {
+                return false;
+            }
+            if (!string.Equals(name, tagName)) {
+                tagName = name;
+                source = GetSource(name);
+                moving = null;
+                tags = null;
+            }
+            // Read before the tag, so a change in between only makes the next frame look again.
+            object snapshot = TagManager.Snapshot;
+            if (!ReferenceEquals(snapshot, tags)) {
+                tag = null;
+                if (source.Valid) {
+                    TagManager.TryGet(source.Name, out tag);
+                }
+                tags = snapshot;
+            }
+            return tag != null && Effects.TryRead(source, tag, out value);
+        }
+    }
+
+    private static AnimationState GetState(AnimationStates all, string key, double value) {
+        // A text with its own tags (a HUD preview with made-up values) animates on its own.
+        var states = LocalTagSet.Current is { } locals ? all.Local.GetOrCreateValue(locals) : all.Shared;
         if (!states.TryGetValue(key, out AnimationState state)) {
             state = new AnimationState {
                 Previous = value,
@@ -367,9 +429,13 @@ public static class Effects {
             return false;
         }
 
-        NumberSource source;
+        var source = GetSource(tagName);
+        return source.Valid && TagManager.TryGet(source.Name, out TagCore tag) && TryRead(source, tag, out value);
+    }
+
+    private static NumberSource GetSource(string tagName) {
         lock (numberSources) {
-            if (!numberSources.TryGetValue(tagName, out source)) {
+            if (!numberSources.TryGetValue(tagName, out var source)) {
                 bool valid = TagArgParser.TrySplit(tagName, out string name, out string[] callArgs);
                 source = new NumberSource(valid, name, callArgs);
                 if (numberSources.Count >= 256) {
@@ -377,12 +443,12 @@ public static class Effects {
                 }
                 numberSources[tagName] = source;
             }
+            return source;
         }
+    }
 
-        if (!source.Valid || !TagManager.TryGet(source.Name, out TagCore tag)) {
-            return false;
-        }
-
+    private static bool TryRead(NumberSource source, TagCore tag, out double value) {
+        value = 0;
         try {
             var bound = source.Bound;
             if (bound == null || bound.Tag != tag) {

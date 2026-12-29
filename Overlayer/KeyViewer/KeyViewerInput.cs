@@ -49,10 +49,8 @@ public static class KeyViewerInput {
             return false;
         }
         if (!keyCache.TryGetValue(keyName, out KeyCode key)) {
+            // Unknown names are kept as None too, so they are parsed only once.
             key = ParseKey(keyName);
-            if (key == KeyCode.None) {
-                return false;
-            }
             if (keyCache.Count > 1024) {
                 keyCache.Clear();
             }
@@ -88,15 +86,12 @@ public static class KeyViewerInput {
             if (key is >= KeyCode.Mouse0 and <= KeyCode.Mouse2) {
                 int button = (int)key - (int)KeyCode.Mouse0;
                 isHeld = O5Input.GetMouseButton(button);
-                if (!isHeld) isHeld = UnityEngine.Input.GetKey(key);
             } else if (key is >= KeyCode.Mouse3 and <= KeyCode.Mouse6) {
                 isHeld = UnityEngine.Input.GetKey(key);
             } else {
+                // Falls back to Unity's legacy Input itself, which covers KeyCodes without
+                // an exact Input System name (notably Keypad*).
                 isHeld = O5Input.GetKey(key);
-                // O5Input maps the common KeyCode values to Input System keys.
-                // Some legacy KeyCodes (notably Keypad*) do not have an exact
-                // Input System enum name, so preserve Unity's legacy path too.
-                if (!isHeld) isHeld = UnityEngine.Input.GetKey(key);
             }
         } catch {
             isHeld = false;

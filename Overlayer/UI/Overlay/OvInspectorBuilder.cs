@@ -82,6 +82,7 @@ internal sealed class OvInspectorBuilder(
         FxSlider(scaling, "Scale Factor", scale.ScaleFactor, 1f, 0.01f, 10f, "canvas_scale_factor");
 
         BuildCanvasRectTransform(canvas);
+        RememberShape(canvas.Config);
     }
 
     public void BuildObject(OvObject obj) {
@@ -145,7 +146,10 @@ internal sealed class OvInspectorBuilder(
         }
         if (obj.Config.HasRectMask2D.Value) {
             componentKey = "RECT_MASK_2D";
-            var (_, rectMask) = O5Factory.Card(O5KitAdapters.Ctx, content, InspectorLabel("Rect Mask 2D"), obj.Config.RectMask2DEnabled.Value, value => {
+            bool shown = obj.Config.RectMask2DEnabled.Value;
+            fits.Add(() => obj.Config.RectMask2DEnabled.Value == shown);
+            var (_, rectMask) = O5Factory.Card(O5KitAdapters.Ctx, content, InspectorLabel("Rect Mask 2D"), shown, value => {
+                shown = value;
                 obj.Config.RectMask2DEnabled.Value = value;
                 ApplyAndSave();
             }, () => {
@@ -192,6 +196,10 @@ internal sealed class OvInspectorBuilder(
         }
 
         BuildAddComponent(obj);
+        var target = obj.GameObject;
+        bool rectMask2D = obj.Config.HasRectMask2D.Value;
+        fits.Add(() => obj.GameObject == target && obj.Config.HasRectMask2D.Value == rectMask2D);
+        RememberShape(obj.Config);
     }
 
     private void BuildTransform(OvObject obj) {
@@ -330,7 +338,10 @@ internal sealed class OvInspectorBuilder(
             obj.Config.ColorRangeConfig = null;
             RefreshComponents(obj);
         });
-        CodeEditor(card, "Text", "text", textCfg.Text.Value, value => {
+        string shownText = textCfg.Text.Value;
+        fits.Add(() => (textCfg.Text.Value ?? string.Empty) == (shownText ?? string.Empty));
+        CodeEditor(card, "Text", "text", shownText, value => {
+            shownText = value;
             textCfg.Text.Value = value;
             cfg.Text.Value = value;
             apply();
@@ -340,17 +351,22 @@ internal sealed class OvInspectorBuilder(
         bool SizeDriven() => MovingManDrives(obj, MovingManTarget.TextSize);
         // The text's real size (MovingMan, a script ...), except with Auto Size, where TMP reports
         // the fitted size rather than the one set here.
-        TMP_Text tmpText = obj.GameObject != null ? obj.GameObject.GetComponent<TMP_Text>() : null;
+        TMP_Text CurrentText() => obj.GameObject != null ? obj.GameObject.GetComponent<TMP_Text>() : null;
+        TMP_Text tmpText = CurrentText();
+        fits.Add(() => tmpText == CurrentText());
         FxSlider(card, "Font Size", cfg.FontSize, 48f, 1f, 512f, "text_size", "F1",
             () => tmpText != null && !cfg.AutoSize.Value ? tmpText.fontSize : cfg.FontSize.Value,
             SizeDriven);
         FxToggle(card, "Rich Text", cfg.RichText, true, "text_rich");
         FxToggle(card, "Auto Size", cfg.AutoSize, false, "text_auto_size");
         FxVector2(card, "Font Range", cfg.FontSizeRange, new Vector2(16, 64), 1f, 512f, "text_font_range", "F1");
-        FxBlock(card, "Alignment", cfg.Alignment, g => new AlignPicker(g, InspectorLabel("Alignment"), () => cfg.Alignment.Value, value => {
-            cfg.Alignment.Value = value;
-            ApplyAndSave();
-        }), "text_alignment");
+        FxBlock(card, "Alignment", cfg.Alignment, g => {
+            var picker = new AlignPicker(g, InspectorLabel("Alignment"), () => cfg.Alignment.Value, value => {
+                cfg.Alignment.Value = value;
+                ApplyAndSave();
+            });
+            Live(() => cfg.Alignment.Value, _ => picker.Refresh());
+        }, "text_alignment");
         FxWrapping(card, cfg);
         FxEnum(card, "Overflow", cfg.OverFlowMode, TextOverflowModes.Overflow, "text_overflow");
         FxSlider(card, "Line Spacing", cfg.LineSpacing, 0f, -100f, 100f, "text_line_spacing", "F1");
@@ -386,6 +402,7 @@ internal sealed class OvInspectorBuilder(
         RectTransform fillAmountRow = null;
         RectTransform fillOriginRow = null;
         RectTransform fillClockwiseRow = null;
+        var shownType = cfg.Type.Value;
         FxEnum(card, "Image Type", cfg.Type, Image.Type.Simple, "image_type", () => {
             RefreshImageTypeOptions(cfg.Type.Value);
             ApplyAndSave();
@@ -428,6 +445,7 @@ internal sealed class OvInspectorBuilder(
         };
 
         void RefreshImageTypeOptions(Image.Type type) {
+            shownType = type;
             bool simple = type == Image.Type.Simple;
             bool slicedOrTiled = type is Image.Type.Sliced or Image.Type.Tiled;
             bool filled = type == Image.Type.Filled;
@@ -443,6 +461,9 @@ internal sealed class OvInspectorBuilder(
         }
 
         RefreshImageTypeOptions(cfg.Type.Value);
+        // The fill rows are made for one method.
+        var method = cfg.FillMethod.Value;
+        fits.Add(() => cfg.Type.Value == shownType && cfg.FillMethod.Value == method);
     }
 
     private void BuildMovingMan(OvObject obj, MovingManSettings cfg) {
@@ -473,6 +494,7 @@ internal sealed class OvInspectorBuilder(
                     ApplyAndSave();
                 } });
             Track(dropdown);
+            fits.Add(() => dropdown.Value == cfg.Target.Value);
         }, "moving_man_target", dropdown: true);
     }
 
@@ -574,7 +596,10 @@ internal sealed class OvInspectorBuilder(
             TagCompletion = false,
             LabelSuffix = "js expression"
         };
-        CodeEditor(card, "f(t)", "graph_code", cfg.JsCode.Value, value => {
+        string shownCode = cfg.JsCode.Value;
+        fits.Add(() => (cfg.JsCode.Value ?? string.Empty) == (shownCode ?? string.Empty));
+        CodeEditor(card, "f(t)", "graph_code", shownCode, value => {
+            shownCode = value;
             cfg.JsCode.Value = value;
             ApplyAndSave();
         }, null, jsLanguage);
@@ -1069,7 +1094,10 @@ internal sealed class OvInspectorBuilder(
         Action enabledChanged = null
     ) {
         componentKey = title.Replace(" ", "_").ToUpperInvariant();
-        var built = O5Factory.Card(O5KitAdapters.Ctx, content, InspectorText($"COMPONENT_{componentKey}", InspectorText($"INSPECTOR_{componentKey}", title)), settings.ComponentEnabled.Value, value => {
+        bool shown = settings.ComponentEnabled.Value;
+        fits.Add(() => settings.ComponentEnabled.Value == shown);
+        var built = O5Factory.Card(O5KitAdapters.Ctx, content, InspectorText($"COMPONENT_{componentKey}", InspectorText($"INSPECTOR_{componentKey}", title)), shown, value => {
+            shown = value;
             settings.ComponentEnabled.Value = value;
             if (enabledChanged == null) {
                 ApplyAndSave();
@@ -1334,6 +1362,11 @@ internal sealed class OvInspectorBuilder(
 
         codeInput.AfterLabelUpdate = (sourceText, composing) => {
             textComposing = composing;
+            // Scrolled out of the panel: catches up when it is back, everything stays marked dirty.
+            if (!composing && IsClippedAway(gutterImage)) {
+                completionPopup?.Refresh(false);
+                return;
+            }
             // Text set from outside without a change callback (e.g. the HUD editor swapping
             // selections): resync the highlight source so colors match what is shown.
             if (!composing && (codeInput.text ?? string.Empty) != displayedText) {
@@ -1791,9 +1824,14 @@ internal sealed class OvInspectorBuilder(
         }
     }
 
+    /// <summary>Whether a mask around <paramref name="graphic"/> hides all of it.</summary>
+    internal static bool IsClippedAway(Graphic graphic) => graphic != null && graphic.canvasRenderer.cull;
+
     // layoutKey = (width, height, canvas scale) of the last forced rebuild.
     // ponytail: other TMP dirtying (reparenting, animated properties) isn't tracked; HighlightProbe
     // repaints on the next frame if that wipes the colors.
+    // The key only samples the first and last character: the callers know when the text itself
+    // changed, and anything else that moves characters (size, font, wrapping) moves the last one.
     internal static int BuildTextGeometryKey(TMP_Text text, ref Vector3 layoutKey) {
         Rect layoutRect = text.rectTransform.rect;
         Vector3 currentLayout = new(layoutRect.width, layoutRect.height, text.canvas ? text.canvas.scaleFactor : 1f);
@@ -1804,17 +1842,18 @@ internal sealed class OvInspectorBuilder(
         unchecked {
             int hash = 17;
             Rect rect = text.rectTransform.rect;
+            var info = text.textInfo;
+            int count = info.characterCount;
             hash = (hash * 31) + rect.width.GetHashCode();
             hash = (hash * 31) + rect.height.GetHashCode();
-            hash = (hash * 31) + text.textInfo.characterCount;
-            for (int i = 0; i < text.textInfo.characterCount; i++) {
-                var character = text.textInfo.characterInfo[i];
-                if (!character.isVisible) {
-                    continue;
-                }
-
-                hash = (hash * 31) + character.bottomLeft.GetHashCode();
-                hash = (hash * 31) + character.topRight.GetHashCode();
+            hash = (hash * 31) + count;
+            hash = (hash * 31) + info.lineCount;
+            if (count > 0) {
+                var characters = info.characterInfo;
+                hash = (hash * 31) + characters[0].origin.GetHashCode();
+                hash = (hash * 31) + characters[0].baseLine.GetHashCode();
+                hash = (hash * 31) + characters[count - 1].xAdvance.GetHashCode();
+                hash = (hash * 31) + characters[count - 1].baseLine.GetHashCode();
             }
             return hash;
         }
@@ -1827,8 +1866,10 @@ internal sealed class OvInspectorBuilder(
         HighlightProbe probe = HighlightProbe.None;
         Color32 plain = text.color;
         var textInfo = text.textInfo;
-        for (int i = 0; i < textInfo.characterCount; i++) {
-            var character = textInfo.characterInfo[i];
+        var characters = textInfo.characterInfo;
+        int count = textInfo.characterCount;
+        for (int i = 0; i < count; i++) {
+            var character = characters[i];
             if (!character.isVisible) {
                 continue;
             }
@@ -2277,6 +2318,9 @@ internal sealed class OvInspectorBuilder(
                 refreshCurves?.Invoke();
             }
 
+            fits.Add(() => dropdown.Value == ResolveSelection(out string text, out bool custom)
+                && (!custom || customInput.Value == text));
+
             EaseLibrary.Changed += OnEaseChanged;
             dropdown.OnDisposed += () => EaseLibrary.Changed -= OnEaseChanged;
         }, id, dropdown: true);
@@ -2349,7 +2393,9 @@ internal sealed class OvInspectorBuilder(
                 ApplyAndSave();
                 rebuild();
             }, idPrefix);
-            if (fx.Value.SolidColor) {
+            bool solid = fx.Value.SolidColor;
+            fits.Add(() => fx.Value.SolidColor == solid);
+            if (solid) {
                 ColorSliders(g, "Color", defaults, () => fx.Value.TL, value => {
                     var color = fx.Value;
                     color.TL = value;
@@ -2369,7 +2415,10 @@ internal sealed class OvInspectorBuilder(
             LabelSuffix = "js expression",
             InlineFillButton = false
         };
-        return CodeEditor(parent, label, id, fx.Expression, value => {
+        string shown = fx.Expression;
+        fits.Add(() => (fx.Expression ?? string.Empty) == (shown ?? string.Empty));
+        return CodeEditor(parent, label, id, shown, value => {
+            shown = value;
             fx.Expression = value;
             apply();
         }, null, language);
@@ -2707,7 +2756,9 @@ internal sealed class OvInspectorBuilder(
         Live(Locks, ApplyLocks);
         RefreshValues();
 
-        if (Alive()) {
+        bool alive = Alive();
+        fits.Add(() => Alive() == alive);
+        if (alive) {
             controls.Add(new O5Watcher(O5KitAdapters.Ctx, "rect_transform_driven", fields, RefreshValues));
         }
         return RefreshValues;
@@ -2782,6 +2833,9 @@ internal sealed class OvInspectorBuilder(
         secondX.Field.SetBlocked(sizeFx || (StretchX() && posFx), true);
         firstY.Field.SetBlocked(posFx || (StretchY() && sizeFx), true);
         secondY.Field.SetBlocked(sizeFx || (StretchY() && posFx), true);
+        // The labels and locks follow the stretch.
+        var stretch = (StretchX(), StretchY());
+        fits.Add(() => stretch == (StretchX(), StretchY()));
         RefreshValues();
         if (posFx || sizeFx) {
             controls.Add(new O5Watcher(O5KitAdapters.Ctx, "rect_transform_driven", fields, RefreshValues));
@@ -3673,6 +3727,7 @@ internal sealed class OvInspectorBuilder(
                 dropdown.SetValues(BuildOptions(), false);
                 dropdown.Set(cur, false);
             }
+            fits.Add(() => dropdown.Value == (string.IsNullOrEmpty(spriteKey.Value) ? none : spriteKey.Value));
             UserResourceManager.Changed += OnResourcesChanged;
             dropdown.OnDisposed += () => UserResourceManager.Changed -= OnResourcesChanged;
         }, id, dropdown: true);
@@ -3711,6 +3766,7 @@ internal sealed class OvInspectorBuilder(
                 dropdown.SetValues(BuildOptions(), false);
                 dropdown.Set(cur, false);
             }
+            fits.Add(() => dropdown.Value == (string.IsNullOrEmpty(cfg.SpriteKey.Value) ? none : cfg.SpriteKey.Value));
             UserResourceManager.Changed += OnResourcesChanged;
             dropdown.OnDisposed += () => UserResourceManager.Changed -= OnResourcesChanged;
         }, "text_sprite_asset", dropdown: true);
@@ -3752,6 +3808,7 @@ internal sealed class OvInspectorBuilder(
                 dropdown.SetValues(BuildOptions(), false);
                 dropdown.Set(cur, false);
             }
+            fits.Add(() => dropdown.Value == (string.IsNullOrEmpty(cfg.FontKey.Value) ? none : cfg.FontKey.Value));
             UserResourceManager.Changed += OnResourcesChanged;
             dropdown.OnDisposed += () => UserResourceManager.Changed -= OnResourcesChanged;
         }, "text_font", dropdown: true);
@@ -3901,6 +3958,86 @@ internal sealed class OvInspectorBuilder(
             } catch {
             }
         }
+    }
+
+    // ---- refreshing in place ----
+    // The controls hold on to the settings they were made for, so they stay good only while those
+    // are the same objects (undo or paste can swap them) with the same ƒ switches. What a control
+    // doesn't follow live has a check in fits.
+
+    private static readonly object FxOnMark = new(), FxOffMark = new();
+    private static readonly Dictionary<Type, System.Reflection.FieldInfo[]> settingFields = [];
+    private readonly List<Func<bool>> fits = [];
+    private readonly List<object> shape = [];
+    private object shapeRoot;
+
+    /// <summary>Shows the current values in the controls already made. False when they no longer
+    /// fit <paramref name="root"/> (the object's or canvas's settings): build again.</summary>
+    public bool TryRefresh(object root) {
+        try {
+            int at = 0;
+            if (!ReferenceEquals(root, shapeRoot) || !WalkShape(root, ref at, 0, false) || at != shape.Count) {
+                return false;
+            }
+            foreach (var fit in fits) {
+                if (!fit()) {
+                    return false;
+                }
+            }
+        } catch {
+            return false;
+        }
+        RunLive();
+        return true;
+    }
+
+    private void RememberShape(object root) {
+        // These only change what the lists offer.
+        bool threeD = MainCore.Conf.Enable3DFeatures.Value;
+        bool images = MainCore.Conf.ShowInternalImages.Value;
+        bool fonts = MainCore.Conf.ShowInternalFonts.Value;
+        fits.Add(() => MainCore.Conf.Enable3DFeatures.Value == threeD
+            && MainCore.Conf.ShowInternalImages.Value == images && MainCore.Conf.ShowInternalFonts.Value == fonts);
+        int at = 0;
+        shape.Clear();
+        shapeRoot = WalkShape(root, ref at, 0, true) ? root : null;
+    }
+
+    // Goes through the settings in a fixed order, either noting each one down or comparing it.
+    private bool WalkShape(object value, ref int at, int depth, bool record) {
+        if (!Step(value, ref at, record)) {
+            return false;
+        }
+        if (value is IFxValue fx) {
+            return Step(fx.UseFx ? FxOnMark : FxOffMark, ref at, record);
+        }
+        if (value == null || depth > 8) {
+            return value == null;
+        }
+        foreach (var field in SettingFields(value.GetType())) {
+            if (!WalkShape(field.GetValue(value), ref at, depth + 1, record)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private bool Step(object value, ref int at, bool record) {
+        if (record) {
+            shape.Add(value);
+            at++;
+            return true;
+        }
+        return at < shape.Count && ReferenceEquals(shape[at++], value);
+    }
+
+    private static System.Reflection.FieldInfo[] SettingFields(Type type) {
+        if (!settingFields.TryGetValue(type, out var fields)) {
+            settingFields[type] = fields = [.. type
+                .GetFields(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)
+                .Where(f => !f.FieldType.IsValueType && f.FieldType.Namespace?.StartsWith("Overlayer.IO", StringComparison.Ordinal) == true)];
+        }
+        return fields;
     }
 
     // ---- driven values ----

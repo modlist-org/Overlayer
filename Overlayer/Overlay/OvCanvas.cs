@@ -34,6 +34,8 @@ public class OvCanvas : ISettingsFile {
 
     private string _lastName;
     private bool _lastEnabled = true;
+    // Size and scale the layouts were last built for.
+    private Vector3 _layoutSpace;
 
     public OvCanvas() {
         GameObject = new GameObject("Canvas");
@@ -69,6 +71,7 @@ public class OvCanvas : ISettingsFile {
     public void ApplyConfig() {
         _lastName = Config.Name.Value;
         GameObject.name = _lastName;
+        bool wasEnabled = _lastEnabled;
         _lastEnabled = Config.Enabled.Value;
         GameObject.SetActive(_lastEnabled);
         Config.RectTransformConfig.ToUnity(GameObject);
@@ -76,6 +79,9 @@ public class OvCanvas : ISettingsFile {
         Config.CanvasConfig.ToUnity(GameObject);
         Config.CanvasScalerConfig.ToUnity(GameObject);
         Config.GraphicRaycasterConfig.ToUnity(GameObject);
+        if (_lastEnabled && !wasEnabled) {
+            RefreshObjects(resumed: true);
+        }
     }
 
     public void RefreshFx() {
@@ -83,15 +89,34 @@ public class OvCanvas : ISettingsFile {
             return;
         }
 
+        // Nothing on a disabled canvas shows, so only what may enable it again runs.
+        if (!Config.Enabled.Value) {
+            if (_lastEnabled) {
+                _lastEnabled = false;
+                GameObject.SetActive(false);
+            }
+            return;
+        }
+        bool enabling = !_lastEnabled;
+
         if (FxUtil.Changed(ref _lastName, Config.Name.Value)) GameObject.name = _lastName;
-        if (FxUtil.Changed(ref _lastEnabled, Config.Enabled.Value)) GameObject.SetActive(_lastEnabled);
         Config.RectTransformConfig?.RefreshFx(GameObject);
         Config.CanvasGroupConfig?.RefreshFx(GameObject);
         Config.CanvasConfig?.RefreshFx(GameObject);
         Config.CanvasScalerConfig?.RefreshFx(GameObject);
         Config.GraphicRaycasterConfig?.RefreshFx(GameObject);
+        RefreshObjects(resumed: enabling);
+
+        // Last, so it never shows with the values from before.
+        if (enabling) {
+            _lastEnabled = true;
+            GameObject.SetActive(true);
+        }
+    }
+
+    private void RefreshObjects(bool resumed) {
         foreach (var obj in OvObjects) {
-            obj?.RefreshFx();
+            obj?.RefreshFx(resumed);
         }
     }
 
@@ -224,13 +249,33 @@ public class OvCanvas : ISettingsFile {
         }
 
         Canvas.ForceUpdateCanvases();
+        bool rebuilt = false;
         foreach (var canvas in canvases) {
-            foreach (var obj in canvas.OvObjects) {
-                obj.RebuildLayout();
-            }
+            rebuilt |= canvas.RebuildLayouts(all: true);
         }
+        if (rebuilt) {
+            Canvas.ForceUpdateCanvases();
+        }
+    }
 
-        Canvas.ForceUpdateCanvases();
+    /// <summary>Rebuilds the layouts whose canvas or contents changed size since the last time, such as by a late font.</summary>
+    internal static void SettleLayouts(IReadOnlyCollection<OvCanvas> canvases) {
+        foreach (var canvas in canvases) {
+            canvas?.RebuildLayouts(all: false);
+        }
+    }
+
+    private bool RebuildLayouts(bool all) {
+        if (GameObject == null || !_lastEnabled) {
+            return false;
+        }
+        Vector2 size = RectTransform.rect.size;
+        all |= FxUtil.Changed(ref _layoutSpace, new Vector3(size.x, size.y, Canvas.scaleFactor));
+        bool rebuilt = false;
+        foreach (var obj in OvObjects) {
+            obj?.RebuildLayout(all, inLayout: false, ref rebuilt);
+        }
+        return rebuilt;
     }
 
     public void Dispose() {

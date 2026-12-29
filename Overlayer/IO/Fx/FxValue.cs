@@ -7,6 +7,7 @@ using Overlayer.IO.Interface;
 using Overlayer.Native;
 using Overlayer.Tag.Runtime;
 using Overlayer.TextEngine.Core;
+using UnityEngine;
 
 namespace Overlayer.IO.Fx;
 
@@ -139,18 +140,6 @@ public abstract class FxValue {
         }
     }
 
-    internal static float EvaluateNumericComponent(string expr) {
-        var text = SanitizeJsExpression(expr)?.Trim() ?? string.Empty;
-        if (float.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var direct)) {
-            return direct;
-        }
-
-        if (FxNumeric.TryEvaluate(text, typeof(float), out var numeric) && numeric is float f) {
-            return f;
-        }
-
-        throw new FormatException($"Cannot evaluate '{expr}'.");
-    }
 }
 
 public sealed class FxValue<T> : FxValue, IFxValue, ISettingsFile, ICopyable<FxValue<T>>, IDisposable {
@@ -164,7 +153,7 @@ public sealed class FxValue<T> : FxValue, IFxValue, ISettingsFile, ICopyable<FxV
                 } catch {
                     return default!;
                 }
-            }, null, pure: true);
+            }, pure: true);
             return;
         }
 
@@ -193,9 +182,11 @@ public sealed class FxValue<T> : FxValue, IFxValue, ISettingsFile, ICopyable<FxV
     /// <summary>Makes a value of the numbers an Fx returned as an array; false when their count does not fit.</summary>
     internal delegate bool ArrayReader(ReadOnlySpan<float> numbers, out T value);
 
-    private sealed class Converter(Func<string, T> convert, ArrayReader reader, bool pure, int epoch) {
+    private sealed class Converter(Func<string, T> convert, ArrayReader reader, int minimum, int full, bool pure, int epoch) {
         public readonly Func<string, T> Convert = convert;
         public readonly ArrayReader Reader = reader;
+        /// <summary>How many numbers <see cref="Reader"/> takes at least, and at most.</summary>
+        public readonly int Minimum = minimum, Full = full;
         /// <summary>Whether a text always converts to the same value.</summary>
         public readonly bool Pure = pure;
         public readonly int Epoch = epoch;
@@ -203,12 +194,13 @@ public sealed class FxValue<T> : FxValue, IFxValue, ISettingsFile, ICopyable<FxV
 
     private static Converter registered;
 
-    public static void RegisterConverter(Func<string, T> converter) => Register(converter, null, pure: false);
+    public static void RegisterConverter(Func<string, T> converter) => Register(converter, pure: false);
 
-    internal static void RegisterConverter(Func<string, T> converter, ArrayReader reader) => Register(converter, reader, pure: false);
+    internal static void RegisterConverter(Func<string, T> converter, ArrayReader reader, int minimum, int full) =>
+        Register(converter, pure: false, reader, minimum, full);
 
-    private static void Register(Func<string, T> converter, ArrayReader reader, bool pure) {
-        registered = new Converter(converter, reader, pure, converterEpoch);
+    private static void Register(Func<string, T> converter, bool pure, ArrayReader reader = null, int minimum = 0, int full = 0) {
+        registered = new Converter(converter, reader, minimum, full, pure, converterEpoch);
         Converters[typeof(T)] = s => converter(s)!;
     }
 
@@ -248,7 +240,9 @@ public sealed class FxValue<T> : FxValue, IFxValue, ISettingsFile, ICopyable<FxV
         public bool HasConstant;
         public T Constant;
         public float[] ConstantArray;
-        /// <summary>Of the constant.</summary>
+        /// <summary>The numbers written in the text, for when no engine runs it; null when it has none that fit.</summary>
+        public float[] TextNumbers;
+        /// <summary>Of the constant or of <see cref="TextNumbers"/>. Registering again always makes another one.</summary>
         public Converter Converter;
     }
 
@@ -279,10 +273,18 @@ public sealed class FxValue<T> : FxValue, IFxValue, ISettingsFile, ICopyable<FxV
         set => staticValue = value;
     }
 
+    // The template engine compiles its text, which most Fx never need: they run as code.
+    // It exists from the first time something asks for it; until then only the text does.
+    private TextEngineCore engine;
+    private string expression;
+
+    private string Source => engine != null ? engine.Text : expression;
+
     public TextEngineCore Engine {
-        get;
+        get => engine ??= expression == null ? null : new TextEngineCore { Text = expression };
         set {
-            field = value;
+            engine = value;
+            expression = null;
             BumpFxVersion();
         }
     }
@@ -295,13 +297,21 @@ public sealed class FxValue<T> : FxValue, IFxValue, ISettingsFile, ICopyable<FxV
         }
     }
 
-    public bool HasFx => UseFx && Engine != null;
+    public bool HasFx => UseFx && Source != null;
 
     public string Expression {
-        get => Engine?.Text ?? string.Empty;
+        get => Source ?? string.Empty;
         set {
-            Engine ??= new TextEngineCore();
-            Engine.Text = value ?? string.Empty;
+            value ??= string.Empty;
+            if (engine != null) {
+                engine.Text = value;
+            } else if (expression != value) {
+                bool added = expression == null;
+                expression = value;
+                if (added) {
+                    BumpFxVersion();
+                }
+            }
         }
     }
 
@@ -335,7 +345,7 @@ public sealed class FxValue<T> : FxValue, IFxValue, ISettingsFile, ICopyable<FxV
 
     public void DisableFx() => UseFx = false;
 
-    public void EnsureEngine() => Engine ??= new TextEngineCore();
+    public void EnsureEngine() => Expression = Expression;
     #endregion
 
     #region Constructors
@@ -349,22 +359,22 @@ public sealed class FxValue<T> : FxValue, IFxValue, ISettingsFile, ICopyable<FxV
 
     public FxValue(string expression) {
         UseFx = true;
-        Engine = new TextEngineCore { Text = expression };
+        Expression = expression;
     }
 
     public FxValue(string expression, TextEngineCore engine, bool useFx = true) {
-        Engine = engine ?? new TextEngineCore();
-        Engine.Text = expression;
+        Engine = engine;
+        Expression = expression;
         UseFx = useFx;
     }
     #endregion
 
     public T Evaluate() {
-        if (!UseFx || Engine == null) {
+        if (!UseFx) {
             return staticValue;
         }
 
-        string source = Engine.Text;
+        string source = Source;
         if (string.IsNullOrEmpty(source)) {
             return staticValue;
         }
@@ -478,8 +488,8 @@ public sealed class FxValue<T> : FxValue, IFxValue, ISettingsFile, ICopyable<FxV
             return staticValue;
         }
         try {
-            if (converter.Reader != null && fx.Native != null && TryReadArray(fx, converter.Reader, out T value)) {
-                return value ?? staticValue;
+            if (converter.Reader != null) {
+                return TryReadArray(fx, converter, out T value) ? value ?? staticValue : staticValue;
             }
             T converted = converter.Convert(fx.Code);
             if (converter.Pure) {
@@ -493,22 +503,33 @@ public sealed class FxValue<T> : FxValue, IFxValue, ISettingsFile, ICopyable<FxV
         }
     }
 
+    // The native engine, then V8, then the numbers as they are written.
     [System.Runtime.CompilerServices.SkipLocalsInit]
-    private static bool TryReadArray(Prepared fx, ArrayReader reader, out T value) {
+    private static bool TryReadArray(Prepared fx, Converter converter, out T value) {
         if (fx.ConstantArray != null) {
-            return reader(fx.ConstantArray, out value);
+            return converter.Reader(fx.ConstantArray, out value);
         }
         Span<float> numbers = stackalloc float[FxConverters.MaxComponents];
-        int count = fx.Native.EvaluateArray(numbers);
-        if (count is <= 0 or > FxConverters.MaxComponents) {
-            value = default;
-            return false;
+        int count = fx.Native?.EvaluateArray(numbers) ?? 0;
+        if (count is > 0 and <= FxConverters.MaxComponents) {
+            if (fx.Native.IsConstant) {
+                fx.ConstantArray = numbers[..count].ToArray();
+            }
+            if (converter.Reader(numbers[..count], out value)) {
+                return true;
+            }
         }
-        numbers = numbers[..count];
-        if (fx.Native.IsConstant) {
-            fx.ConstantArray = numbers.ToArray();
+        if (FxConverters.TryRunArray(fx.Script, numbers, out count) && converter.Reader(numbers[..count], out value)) {
+            return true;
         }
-        return reader(numbers, out value);
+        // Depends on nothing but the text, so it is read once, also when it fails.
+        if (!ReferenceEquals(fx.Converter, converter)) {
+            fx.TextNumbers = FxConverters.TryReadNumbers(fx.Code, converter.Minimum, converter.Full, numbers, out count)
+                ? numbers[..count].ToArray() : null;
+            fx.Converter = converter;
+        }
+        value = default;
+        return fx.TextNumbers != null && converter.Reader(fx.TextNumbers, out value);
     }
 
     // Safe serializer for primitive types, enums, collections, and custom objects.
@@ -545,12 +566,11 @@ public sealed class FxValue<T> : FxValue, IFxValue, ISettingsFile, ICopyable<FxV
     }
 
     public FxValue<T> Copy() {
-        TextEngineCore newEngine = null;
-        if (Engine != null) {
-            newEngine = new TextEngineCore { Text = Engine.Text };
+        var copy = new FxValue<T>(staticValue, null, UseFx);
+        if (Source is { } source) {
+            copy.Expression = source;
         }
-
-        return new FxValue<T>(staticValue, newEngine, UseFx);
+        return copy;
     }
 
     public JToken Serialize() {
@@ -572,7 +592,7 @@ public sealed class FxValue<T> : FxValue, IFxValue, ISettingsFile, ICopyable<FxV
         }
 
         var obj = new JObject {
-            [FxKey] = Engine?.Text ?? string.Empty
+            [FxKey] = Expression
         };
         try {
             if (RawWriters.TryGetValue(typeof(T), out var writer)) {
@@ -598,8 +618,7 @@ public sealed class FxValue<T> : FxValue, IFxValue, ISettingsFile, ICopyable<FxV
             UseFx = true;
 
             var engineText = obj[FxKey]?.Value<string>() ?? string.Empty;
-            Engine ??= new TextEngineCore();
-            Engine.Text = engineText;
+            Expression = engineText;
             if (obj.ContainsKey("Value")) {
                 var valToken = obj["Value"];
                 if (valToken == null || valToken.Type == JTokenType.Null) return;
@@ -698,7 +717,7 @@ public sealed class FxValue<T> : FxValue, IFxValue, ISettingsFile, ICopyable<FxV
     }
 
     public void Dispose() {
-        Engine?.Dispose();
+        engine?.Dispose();
         Engine = null;
     }
 
@@ -709,7 +728,7 @@ public sealed class FxValue<T> : FxValue, IFxValue, ISettingsFile, ICopyable<FxV
     #endregion
 
     public override string ToString() {
-        if (UseFx && Engine != null) {
+        if (HasFx) {
             return Engine.Get() ?? staticValue?.ToString() ?? string.Empty;
         }
 
@@ -730,6 +749,63 @@ public sealed class FxValue<T> : FxValue, IFxValue, ISettingsFile, ICopyable<FxV
 }
 
 public static class FxUtil {
+    // The Unity types of IL2CPP may lack a generic equality, so the default comparer would box
+    // both values on every call. Overloads win over the generic one.
+    public static bool Changed(ref Vector2 cache, Vector2 current) {
+        if (cache.x.Equals(current.x) && cache.y.Equals(current.y)) {
+            return false;
+        }
+
+        cache = current;
+        return true;
+    }
+
+    public static bool Changed(ref Vector3 cache, Vector3 current) {
+        if (cache.x.Equals(current.x) && cache.y.Equals(current.y) && cache.z.Equals(current.z)) {
+            return false;
+        }
+
+        cache = current;
+        return true;
+    }
+
+    public static bool Changed(ref Vector4 cache, Vector4 current) {
+        if (cache.x.Equals(current.x) && cache.y.Equals(current.y) && cache.z.Equals(current.z) && cache.w.Equals(current.w)) {
+            return false;
+        }
+
+        cache = current;
+        return true;
+    }
+
+    public static bool Changed(ref Color cache, Color current) {
+        if (cache.r.Equals(current.r) && cache.g.Equals(current.g) && cache.b.Equals(current.b) && cache.a.Equals(current.a)) {
+            return false;
+        }
+
+        cache = current;
+        return true;
+    }
+
+    public static bool Changed(ref Rect cache, Rect current) {
+        if (cache.x.Equals(current.x) && cache.y.Equals(current.y)
+            && cache.width.Equals(current.width) && cache.height.Equals(current.height)) {
+            return false;
+        }
+
+        cache = current;
+        return true;
+    }
+
+    public static bool Changed(ref Quaternion cache, Quaternion current) {
+        if (cache.x.Equals(current.x) && cache.y.Equals(current.y) && cache.z.Equals(current.z) && cache.w.Equals(current.w)) {
+            return false;
+        }
+
+        cache = current;
+        return true;
+    }
+
     // Delegate-free variant of ApplyIfChanged for per-frame paths: callers
     // write `if(Changed(ref cache, value)) target = cache;` so no closure is
     // allocated each tick.

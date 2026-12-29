@@ -178,16 +178,11 @@ internal static partial class HudEditor {
     }
 
     private static Transform GrabbableUnder(Vector2 mouse) {
-        var events = EventSystem.current;
-        if (events == null) {
+        var hits = Overlayer.UI.PointerRaycast.At(mouse);
+        if (hits.Count == 0 || hits[0].gameObject == null) {
             return null;
         }
-        raycastHits.Clear();
-        events.RaycastAll(new PointerEventData(events) { position = mouse }, raycastHits);
-        if (raycastHits.Count == 0 || raycastHits[0].gameObject == null) {
-            return null;
-        }
-        for (var t = raycastHits[0].gameObject.transform; t != null && t != root; t = t.parent) {
+        for (var t = hits[0].gameObject.transform; t != null && t != root; t = t.parent) {
             if (grabbable.ContainsKey(t)) {
                 return t;
             }

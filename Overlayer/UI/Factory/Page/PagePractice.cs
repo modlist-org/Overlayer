@@ -177,7 +177,19 @@ internal static class PagePractice {
 
     private static bool AtDefault() => Math.Abs(Slider.Value - SliderDefault) < 0.0001;
 
+    private static bool wasShown;
+
     public static void Tick() {
+        bool shown = UICore.IsOpen && UICore.CurrentMenuState == (int)OriginalMenuState.Practice;
+        if (shown != wasShown) {
+            wasShown = shown;
+            // Nothing that moved while the page was away counts as done by the user.
+            sliderOffDefault = Slider != null && !AtDefault();
+            lastScrollY = Scroller != null && Scroller.content != null ? Scroller.content.anchoredPosition.y : 0f;
+        }
+        if (!shown) {
+            return;
+        }
         // Middle-click reset: the slider snaps back to its default right around a middle-button release.
         if (Slider != null) {
             if (O5Input.GetMouseButton(2) || O5Input.GetMouseButtonUp(2)) {

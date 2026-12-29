@@ -1,3 +1,4 @@
+using Overlayer.Async;
 using Overlayer.Core;
 using Overlayer.IO.User;
 using UnityEngine;
@@ -10,6 +11,31 @@ public static class KvResources {
     public const string OutlineTextureKey = "KeyViewer_Outline_v3";
     public const string BackgroundSpriteKey = "KeyViewer_Background_v3";
     public const string OutlineSpriteKey = "KeyViewer_Outline_v3";
+
+    // Main thread only, like everything that loads resources here.
+    private static bool commitQueued, fontsAdded;
+
+    // One save (and font refresh) for everything a profile import adds this frame. It is
+    // queued with the first resource, so an import failing later still keeps what it added.
+    private static void QueueCommit(bool font) {
+        fontsAdded |= font;
+        if (!RenderPump.UpdatesConfirmed) {
+            FlushCommit();
+            return;
+        }
+        if (commitQueued) return;
+        commitQueued = true;
+        MainThread.Enqueue(FlushCommit);
+    }
+
+    private static void FlushCommit() {
+        bool refresh = fontsAdded;
+        commitQueued = fontsAdded = false;
+        try { UserResourceManager.Config.Save(); } catch { }
+        if (refresh) {
+            try { Overlayer.Compat.O5KitAdapters.RefreshFonts(); } catch { }
+        }
+    }
 
     public static void EnsureDefaults() {
         try {
@@ -177,7 +203,7 @@ public static class KvResources {
                     return fallbackSpriteKey;
                 }
             }
-            try { UserResourceManager.Config.Save(); } catch { }
+            QueueCommit(font: false);
             return spriteKey;
         } catch {
             return fallbackSpriteKey;
@@ -244,8 +270,7 @@ public static class KvResources {
                 }
             }
             if (!UserResourceManager.Fnt.TryGet(fontKey, out _)) return null;
-            try { UserResourceManager.Config.Save(); } catch { }
-            try { Overlayer.Compat.O5KitAdapters.RefreshFonts(); } catch { }
+            QueueCommit(font: true);
             return fontKey;
         } catch {
             return null;

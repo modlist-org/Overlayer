@@ -99,6 +99,7 @@
     <Compile Include="..\Overlayer\KeyViewer\KvCountStore.cs" />
     <Compile Include="..\Overlayer\KeyViewer\KvCountTags.cs" />
     <Compile Include="..\Overlayer\V8\TagAccessHelper.cs" />
+    <Compile Include="..\Overlayer\V8\PrefsStore.cs" />
     <Compile Include="..\Overlayer\Native\OvNative.cs" />
     <Compile Include="..\Overlayer\Native\OvVertexBuilder.cs" />
     <Compile Include="..\Overlayer\Native\OvRawInput.cs" />

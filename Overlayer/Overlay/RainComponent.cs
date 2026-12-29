@@ -1,3 +1,4 @@
+using Overlayer.IO.Fx;
 using Overlayer.IO.User;
 
 using System;
@@ -38,7 +39,9 @@ public sealed class OvRainComponent
 
     private OvRainGraphic graphic;
     private RainTrail current;
-    private bool meshHasTrails;
+    // What the mesh was made of, besides the trails and the rect.
+    private Vector3 meshShape;
+    private GradientColor meshColor;
     private Vector2 lastLayoutSize = new(float.NaN, float.NaN);
     private Vector4 lastLayoutParams;
     private string lastSpriteKey;
@@ -66,7 +69,6 @@ public sealed class OvRainComponent
 
     private void OnDisable() {
         current = null;
-        meshHasTrails = false;
         if (graphic != null) {
             graphic.Trails.Clear();
             graphic.gameObject.SetActive(false);
@@ -84,9 +86,11 @@ public sealed class OvRainComponent
         Layout();
 
         var trails = graphic.Trails;
+        bool changed = false;
         if (Active && current == null) {
             while (trails.Count > 0 && trails.Count >= Mathf.Max(1, MaxTrails)) {
                 trails.RemoveAt(0);
+                changed = true;
             }
             current = new RainTrail();
             trails.Add(current);
@@ -100,11 +104,15 @@ public sealed class OvRainComponent
         for (int i = trails.Count - 1; i >= 0; i--) {
             var trail = trails[i];
             // Head stops at the far edge so a long hold doesn't grow without bound.
-            trail.Head = Mathf.Min(trail.Head + step, length);
+            float head = Mathf.Min(trail.Head + step, length);
+            changed |= head != trail.Head;
+            trail.Head = head;
             if (!trail.Held) {
                 trail.Tail += step;
+                changed |= step > 0f;
                 if (trail.Tail >= length) {
                     trails.RemoveAt(i);
+                    changed = true;
                 }
             }
         }
@@ -117,13 +125,14 @@ public sealed class OvRainComponent
         if (lastSprite != graphic.Sprite) {
             graphic.Sprite = lastSprite;
             graphic.SetMaterialDirty();
+            changed = true;
         }
-        // Idle rain (no trails now or last frame) keeps an empty mesh; skip the rebuild.
-        bool hasTrails = trails.Count > 0;
-        if (hasTrails || meshHasTrails) {
+        // Held rain that reached its end and idle rain keep their mesh.
+        changed |= FxUtil.Changed(ref meshShape, new Vector3(length, FadeIn, FadeOut));
+        changed |= FxUtil.Changed(ref meshColor, Color);
+        if (changed) {
             graphic.SetVerticesDirty();
         }
-        meshHasTrails = hasTrails;
     }
 
     // Rain area sits on the object's top edge: Length tall, Width wide (0 = object width).

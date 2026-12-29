@@ -32,7 +32,22 @@ internal static partial class HudEditor {
     private static O5Kit.Control.O5Button rulersButton;
     private static TextMeshProUGUI guideLabel;
     private static readonly List<(RectTransform Rect, TextMeshProUGUI Label, bool Vertical, int Pixel)> rulerTicks = [];
-    private static readonly List<RectTransform> guideRects = [];
+    // Where pixel 0 falls on each ruler, and what the ticks were last built and placed for.
+    private static (int Width, int Height, float Scale) ticksBuilt;
+    private static (float Top, float Left) ticksPlaced;
+
+    // A guide line on screen: which guide it shows, and where it was last put.
+    private sealed class GuideView {
+        public RectTransform Rect, Line;
+        public int Index = -2;
+        public bool Vertical;
+        public float Local = float.NaN, Span, Scale;
+    }
+
+    private static readonly List<GuideView> guideViews = [];
+
+    // The guides as numbers (a fraction of the screen), parsed again only when their text changes.
+    private static readonly List<(string Text, bool Valid, bool Vertical, float At)> parsedGuides = [];
 
     // The guide being dragged: from a ruler (index -1) or an existing one; Vertical = an x line.
     private static int guideDragIndex = -2;
@@ -44,15 +59,21 @@ internal static partial class HudEditor {
     private static List<string> GuideList => MainCore.Conf.HudGuides.Value ??= [];
 
     // "x0.5" = a vertical line half way across, "y0.25" = a horizontal line a quarter up.
-    private static bool TryGuide(string s, out bool vertical, out float screen) {
-        vertical = s.Length > 1 && s[0] == 'x';
-        screen = 0f;
-        if (s.Length < 2 || (s[0] != 'x' && s[0] != 'y')
-            || !float.TryParse(s.Substring(1), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float f)) {
-            return false;
+    private static bool TryGuide(int index, out bool vertical, out float screen) {
+        string s = GuideList[index];
+        while (parsedGuides.Count <= index) {
+            parsedGuides.Add(default);
         }
-        screen = f * (vertical ? Screen.width : Screen.height);
-        return true;
+        var guide = parsedGuides[index];
+        if (guide.Text == null || guide.Text != s) {
+            float f = 0f;
+            bool valid = s.Length > 1 && s[0] is 'x' or 'y'
+                && float.TryParse(s.Substring(1), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out f);
+            parsedGuides[index] = guide = (s, valid, s.Length > 1 && s[0] == 'x', f);
+        }
+        vertical = guide.Vertical;
+        screen = guide.At * (vertical ? Screen.width : Screen.height);
+        return guide.Valid;
     }
 
     private static string GuideString(bool vertical, float screen)
@@ -63,8 +84,8 @@ internal static partial class HudEditor {
         if (!RulersShown) {
             return;
         }
-        foreach (var s in GuideList) {
-            if (TryGuide(s, out bool vertical, out float at)) {
+        for (int i = 0; i < GuideList.Count; i++) {
+            if (TryGuide(i, out bool vertical, out float at)) {
                 (vertical ? xs : ys).Add(at);
             }
         }
@@ -203,40 +224,48 @@ internal static partial class HudEditor {
             return;
         }
         // Ticks every 50 px, numbers every 100.
-        if (rulerTicks.Count == 0 || rulerTicks.Count(t => t.Vertical) != Screen.height / 50 + 1
-            || rulerTicks.Count(t => !t.Vertical) != Screen.width / 50 + 1) {
+        var built = (Screen.width, Screen.height, UiScale);
+        bool rebuilt = rulerTicks.Count == 0 || built != ticksBuilt;
+        if (rebuilt) {
+            ticksBuilt = built;
             BuildTicks();
         }
-        foreach (var (rect, _, vertical, px) in rulerTicks) {
-            var band = vertical ? rulerLeft : rulerTop;
-            RectTransformUtility.ScreenPointToLocalPointInRectangle(band, vertical ? new Vector2(0f, px) : new Vector2(px, 0f), null, out var local);
-            rect.anchoredPosition = vertical ? new Vector2(0f, local.y) : new Vector2(local.x, 0f);
+        // Any layout change that moves the ticks moves pixel 0 too.
+        RectTransformUtility.ScreenPointToLocalPointInRectangle(rulerTop, Vector2.zero, null, out var top);
+        RectTransformUtility.ScreenPointToLocalPointInRectangle(rulerLeft, Vector2.zero, null, out var left);
+        var origin = (top.x, left.y);
+        if (rebuilt || origin != ticksPlaced) {
+            ticksPlaced = origin;
+            foreach (var (rect, _, vertical, px) in rulerTicks) {
+                var band = vertical ? rulerLeft : rulerTop;
+                RectTransformUtility.ScreenPointToLocalPointInRectangle(band, vertical ? new Vector2(0f, px) : new Vector2(px, 0f), null, out var local);
+                rect.anchoredPosition = vertical ? new Vector2(0f, local.y) : new Vector2(local.x, 0f);
+            }
         }
 
         var lines = GuideList;
-        while (guideRects.Count < lines.Count + 1) {
-            guideRects.Add(NewGuideRect(guideRects.Count));
+        while (guideViews.Count < lines.Count + 1) {
+            guideViews.Add(NewGuideView(guideViews.Count));
         }
         int used = 0;
         for (int i = 0; i < lines.Count; i++) {
-            if (i == guideDragIndex || !TryGuide(lines[i], out bool vertical, out float at)) {
+            if (i == guideDragIndex || !TryGuide(i, out bool vertical, out float at)) {
                 continue;
             }
-            PlaceGuide(guideRects[used++], vertical, at, i);
+            PlaceGuide(guideViews[used++], vertical, at, i);
         }
         // The one being dragged (new or moved).
         if (guideDragIndex >= -1) {
             float at = guideDragVertical ? guideDragPos.x : guideDragPos.y;
-            PlaceGuide(guideRects[used++], guideDragVertical, at, guideDragIndex);
+            PlaceGuide(guideViews[used++], guideDragVertical, at, guideDragIndex);
             guideLabel.gameObject.SetActive(true);
             guideLabel.text = Mathf.RoundToInt(at).ToString();
             guideLabel.rectTransform.anchoredPosition = ToLocal(guideDragPos + new Vector2(30f, 16f) * UiScale);
-            guideLabel.rectTransform.SetAsLastSibling();
         } else {
-            guideLabel.gameObject.SetActive(false);
+            Show(guideLabel.rectTransform, false);
         }
-        for (int i = used; i < guideRects.Count; i++) {
-            guideRects[i].gameObject.SetActive(false);
+        for (int i = used; i < guideViews.Count; i++) {
+            Show(guideViews[i].Rect, false);
         }
     }
 
@@ -288,37 +317,48 @@ internal static partial class HudEditor {
         }
     }
 
-    private static RectTransform NewGuideRect(int n) {
+    private static GuideView NewGuideView(int n) {
         var hit = NewImage("Guide" + n, guideLayer, Color.clear);
         hit.raycastTarget = true;
         var line = NewImage("Line", hit.rectTransform, UserGuideColor);
         Stretch(line.rectTransform);
         var rect = hit.rectTransform;
+        rect.anchorMin = rect.anchorMax = new Vector2(0.5f, 0.5f);
+        var view = new GuideView { Rect = rect, Line = line.rectTransform };
         UnityUtils.AddEvents(hit.gameObject.AddComponent<EventTrigger>(),
             (EventTriggerType.BeginDrag, e => {
-                if (rect.gameObject.name.StartsWith("Guide:") && int.TryParse(rect.gameObject.name.Substring(6), out int index)) {
-                    BeginGuideDrag(index, rect.sizeDelta.y > rect.sizeDelta.x, UnityUtils.AsPointerEventData(e));
+                if (view.Index >= -1) {
+                    BeginGuideDrag(view.Index, view.Vertical, UnityUtils.AsPointerEventData(e));
                 }
             }),
             (EventTriggerType.Drag, e => DragGuide(UnityUtils.AsPointerEventData(e))),
             (EventTriggerType.EndDrag, e => EndGuideDrag(UnityUtils.AsPointerEventData(e))));
-        return rect;
+        return view;
     }
 
-    private static void PlaceGuide(RectTransform rect, bool vertical, float screen, int index) {
-        rect.gameObject.name = "Guide:" + index;
-        rect.anchorMin = rect.anchorMax = new Vector2(0.5f, 0.5f);
-        Vector2 local = ToLocal(vertical ? new Vector2(screen, 0f) : new Vector2(0f, screen));
+    private static void PlaceGuide(GuideView view, bool vertical, float screen, int index) {
+        view.Index = index;
+        Show(view.Rect, true);
+        Vector2 point = ToLocal(vertical ? new Vector2(screen, 0f) : new Vector2(0f, screen));
+        float local = vertical ? point.x : point.y;
         float span = vertical ? root.rect.height : root.rect.width;
-        rect.anchoredPosition = vertical ? new Vector2(local.x, 0f) : new Vector2(0f, local.y);
+        float scale = UiScale;
+        if (view.Vertical == vertical && view.Local == local && view.Span == span && view.Scale == scale) {
+            return;
+        }
+        view.Vertical = vertical;
+        view.Local = local;
+        view.Span = span;
+        view.Scale = scale;
+        var rect = view.Rect;
+        rect.anchoredPosition = vertical ? new Vector2(local, 0f) : new Vector2(0f, local);
         rect.sizeDelta = vertical ? new Vector2(GuideHitPx, span) : new Vector2(span, GuideHitPx);
-        var line = O5Kit.Behaviour.UnityUtils.AsRectTransform(rect.GetChild(0));
+        var line = view.Line;
         line.anchorMin = vertical ? new Vector2(0.5f, 0f) : new Vector2(0f, 0.5f);
         line.anchorMax = vertical ? new Vector2(0.5f, 1f) : new Vector2(1f, 0.5f);
-        float pxWidth = 1f / UiScale;
+        float pxWidth = 1f / scale;
         line.sizeDelta = vertical ? new Vector2(pxWidth, 0f) : new Vector2(0f, pxWidth);
         line.anchoredPosition = Vector2.zero;
-        rect.gameObject.SetActive(true);
     }
 
     private static void DestroyRulers() {
@@ -327,7 +367,7 @@ internal static partial class HudEditor {
         guideLabel = null;
         rulersButton = null;
         rulerTicks.Clear();
-        guideRects.Clear();
+        guideViews.Clear();
         guideDragIndex = -2;
     }
 }

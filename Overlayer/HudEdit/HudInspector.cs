@@ -22,6 +22,7 @@ internal sealed class HudInspector : IDisposable {
     private readonly Action<RectTransform> built;
     // The cards made last time: some may have been moved out of content (into windows).
     private readonly List<GameObject> cards = [];
+    private OvInspectorBuilder builder;
     private bool disposed;
 
     private HudInspector(RectTransform content, OvObject obj, Action changed, Action<RectTransform> built,
@@ -48,6 +49,25 @@ internal sealed class HudInspector : IDisposable {
         return inspector;
     }
 
+    /// <summary>Shows the current values (after the object changed elsewhere).</summary>
+    public void Refresh() {
+        if (disposed || builder == null || !CardsInOrder()
+            || !builder.TryRefresh(obj != null ? obj.Config : canvas.Config)) {
+            Rebuild();
+        }
+    }
+
+    // A card coming back from its window lands at the end; only a rebuild puts it in its place.
+    private bool CardsInOrder() {
+        int index = 0;
+        foreach (var card in cards) {
+            if (card != null && card.transform.parent == content && card.transform.GetSiblingIndex() != index++) {
+                return false;
+            }
+        }
+        return index == content.childCount;
+    }
+
     /// <summary>Rebuilds from the current values (after the object changed elsewhere).</summary>
     public void Rebuild() {
         if (disposed || (obj == null && canvas == null)) {
@@ -55,7 +75,7 @@ internal sealed class HudInspector : IDisposable {
         }
         var flashes = ChangeFlashCarry.Take(controls);
         Clear();
-        var builder = new OvInspectorBuilder(
+        builder = new OvInspectorBuilder(
             content,
             controls,
             () => {
@@ -83,6 +103,7 @@ internal sealed class HudInspector : IDisposable {
                 });
             }
         } catch (Exception e) {
+            builder = null;
             MainCore.Log.Err($"[{nameof(HudInspector)}] Build failed: {e}");
         }
         for (int i = 0; i < content.childCount; i++) {

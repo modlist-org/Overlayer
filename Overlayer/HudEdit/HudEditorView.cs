@@ -69,9 +69,54 @@ internal static partial class HudEditor {
     private static RectTransform contextMenu;
     private static Sprite softFrameSprite, thinFrameSprite;
 
+    // Fixed layers, back to front, so nothing has to be re-ordered while drawing. In gizmoLayer:
+    // frames, (marquee, group box, diagonal,) snap guides, measures, then the auto anchor line and
+    // the inline editor's tether. In pixelHandleLayer: handles, then anchor dots.
+    private static RectTransform frameLayer, snapGuideLayer, measureLayer, handleGizmoLayer, anchorLayer;
+
     private sealed class Frame {
         public RectTransform Rect;
         public Image Border;
+        // Where it was last put; moving it again only happens when that changes.
+        private readonly Vector3[] placed = new Vector3[4];
+        private bool shown;
+
+        public void Place(Vector3[] corners, float expandPx) {
+            if (shown && SameCorners(corners, placed)) {
+                return;
+            }
+            Array.Copy(corners, placed, 4);
+            shown = true;
+            PlacePixelQuad(Rect, corners, expandPx);
+        }
+
+        public void Hide() {
+            if (shown) {
+                shown = false;
+                Rect.gameObject.SetActive(false);
+            }
+        }
+    }
+
+    private static bool SameCorners(Vector3[] a, Vector3[] b) {
+        for (int i = 0; i < 4; i++) {
+            if (!a[i].Equals(b[i])) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static void Show(RectTransform rect, bool on) {
+        if (rect.gameObject.activeSelf != on) {
+            rect.gameObject.SetActive(on);
+        }
+    }
+
+    private static RectTransform NewLayer(string name, Transform parent) {
+        var layer = NewRect(name, parent);
+        Stretch(layer);
+        return layer;
     }
 
     private static readonly List<Frame> frames = [];
@@ -183,34 +228,37 @@ internal static partial class HudEditor {
         gizmoGroup.blocksRaycasts = false;
         gizmoGroup.interactable = false;
 
-        gridLayer = NewRect("Grid", gizmoCanvasObj.transform);
-        Stretch(gridLayer);
-        gizmoLayer = NewRect("Gizmos", gizmoCanvasObj.transform);
-        Stretch(gizmoLayer);
-        pixelHandleLayer = NewRect("PixelHandles", gizmoCanvasObj.transform);
-        Stretch(pixelHandleLayer);
-        handleLayer = NewRect("Handles", root);
-        Stretch(handleLayer);
+        gridLayer = NewLayer("Grid", gizmoCanvasObj.transform);
+        gizmoLayer = NewLayer("Gizmos", gizmoCanvasObj.transform);
+        pixelHandleLayer = NewLayer("PixelHandles", gizmoCanvasObj.transform);
+        handleLayer = NewLayer("Handles", root);
         BuildRulers();
 
         EnsureFrameSprites();
-        marqueeFrame = NewFrame(thin: true);
+        frameLayer = NewLayer("Frames", gizmoLayer);
+        marqueeFrame = NewFrame(gizmoLayer, thin: true);
         marqueeFrame.Border.color = SelectedColor;
         var marqueeFill = NewImage("Fill", marqueeFrame.Rect, O5Kit.Core.O5Palette.WithAlpha(UIColors.ObjectActive, 0.12f));
         Stretch(marqueeFill.rectTransform);
         marqueeFill.rectTransform.offsetMin = Vector2.one;
         marqueeFill.rectTransform.offsetMax = -Vector2.one;
         marqueeFill.rectTransform.SetAsFirstSibling();
-        groupFrame = NewFrame();
+        groupFrame = NewFrame(gizmoLayer);
         groupFrame.Border.color = GroupColor;
         aspectDiagonalLine = NewImage("AspectDiagonal", gizmoLayer, SelectedColor).rectTransform;
         aspectDiagonalLine.gameObject.SetActive(false);
+        snapGuideLayer = NewLayer("SnapGuides", gizmoLayer);
+        measureLayer = NewLayer("Measures", gizmoLayer);
+        handleGizmoLayer = NewLayer("ScaleHandles", pixelHandleLayer);
+        anchorLayer = NewLayer("Anchors", pixelHandleLayer);
+        // Corners above edges.
         for (int i = 0; i < 4; i++) {
-            cornerHandles[i] = NewHandleSquare("Corner" + i, pixelHandleLayer, HudHandleMath.HandleSize);
+            edgeHandles[i] = NewHandleSquare("Edge" + i, handleGizmoLayer, HudHandleMath.EdgeHandleSize);
         }
         for (int i = 0; i < 4; i++) {
-            edgeHandles[i] = NewHandleSquare("Edge" + i, pixelHandleLayer, HudHandleMath.EdgeHandleSize);
+            cornerHandles[i] = NewHandleSquare("Corner" + i, handleGizmoLayer, HudHandleMath.HandleSize);
         }
+        handlesPlaced = false;
         BuildAutoAnchorGizmos();
 
         BuildToolbar();
@@ -622,13 +670,25 @@ internal static partial class HudEditor {
         if (panel == null) {
             return;
         }
+        bool dragging = drag != DragMode.None;
         if (selection.Count == 1) {
-            var s = Primary.Capture();
-            xSlider.Set(s.Position.x, false);
-            ySlider.Set(s.Position.y, false);
-            scaleSlider.Set(s.Scale.x, false);
-            rotationSlider.Set(s.Rotation, false);
-            SyncQuickValues(Primary);
+            var el = Primary;
+            var s = el.Capture();
+            SyncSlider(xSlider, s.Position.x, dragging);
+            SyncSlider(ySlider, s.Position.y, dragging);
+            SyncSlider(scaleSlider, s.Scale.x, dragging);
+            SyncSlider(rotationSlider, s.Rotation, dragging);
+            // Of the rest a drag only changes the size and the anchor.
+            var quick = (el, s.Size, s.AnchorMin, s.AnchorMax, s.Pivot);
+            if (!dragging || quick != syncedQuick) {
+                syncedQuick = quick;
+                SyncQuickValues(el);
+            }
+        } else if (dragging && !AutoAnchorOn && MultiEditActive) {
+            // Several objects can only be dragged around, which changes X and Y.
+            var movable = EditableSelection().Where(e => e.CanMove).ToList();
+            SetSliderMulti(xSlider, movable.Select(e => (double)e.Capture().Position.x), "F1");
+            SetSliderMulti(ySlider, movable.Select(e => (double)e.Capture().Position.y), "F1");
         } else if (MultiEditActive) {
             var editable = EditableSelection().ToList();
             SetSliderMulti(xSlider, editable.Where(e => e.CanMove).Select(e => (double)e.Capture().Position.x), "F1");
@@ -637,6 +697,16 @@ internal static partial class HudEditor {
             SetSliderMulti(rotationSlider, editable.Where(e => e.CanRotate).Select(e => (double)e.Capture().Rotation), "F1");
             SyncQuickMultiValues();
         }
+    }
+
+    private static (HudElement El, Vector2 Size, Vector2 AnchorMin, Vector2 AnchorMax, Vector2 Pivot) syncedQuick;
+
+    // While dragging only the sliders on show that changed; the end of the drag syncs them all.
+    private static void SyncSlider(O5Slider slider, float value, bool dragging) {
+        if (dragging && ((float)slider.Value == value || !slider.Rect.gameObject.activeInHierarchy)) {
+            return;
+        }
+        slider.Set(value, false);
     }
 
     // ---- context menu ----
@@ -783,6 +853,7 @@ internal static partial class HudEditor {
         contextMenu.anchoredPosition = local;
         contextMenu.SetAsLastSibling();
         contextMenuOpenedFrame = Time.frameCount;
+        PointerRaycast.Invalidate();
     }
 
     private static void CloseContextMenu() {
@@ -800,23 +871,18 @@ internal static partial class HudEditor {
         });
         Object.Destroy(menu.gameObject);
         contextMenu = null;
+        PointerRaycast.Invalidate();
     }
 
     // Anything of ours (or a popup opened from the inspector) under the pointer, other than the dim backdrop.
 #if ML && IL2CPP
-    private static readonly Il2CppSystem.Collections.Generic.List<RaycastResult> raycastHits = new();
+    private static Il2CppSystem.Collections.Generic.List<RaycastResult> raycastHits => PointerRaycast.Hits;
 #else
-    private static readonly List<RaycastResult> raycastHits = [];
+    private static List<RaycastResult> raycastHits => PointerRaycast.Hits;
 #endif
 
     private static bool PointerOverEditorUi(Vector2 mouse) {
-        var events = EventSystem.current;
-        if (events == null) {
-            return false;
-        }
-        raycastHits.Clear();
-        events.RaycastAll(new PointerEventData(events) { position = mouse }, raycastHits);
-        foreach (var hit in raycastHits) {
+        foreach (var hit in PointerRaycast.At(mouse)) {
             if (hit.gameObject == null) {
                 continue;
             }
@@ -847,45 +913,53 @@ internal static partial class HudEditor {
         if (inspectorDirty && !TypingInField() && drag == DragMode.None) {
             inspectorDirty = false;
             if (inspector != null) {
-                inspector.Rebuild();
+                inspector.Refresh();
             }
+            HudElement.EndRead();
+        }
+        // A module's tab can edit anything, and so can a control that was just let go of.
+        if (tabDirty || activeTab?.Tick != null || Input.GetMouseButtonDown(0) || Input.GetMouseButtonUp(0)) {
+            HudElement.EndRead();
         }
         TickTabs();
+        if (!HudElement.IsReading) {
+            HudElement.BeginRead();
+        }
 
         // While moving / scaling / rotating / resizing only what's selected keeps its outline.
         bool dragging = dragChanged && drag is DragMode.Move or DragMode.Scale or DragMode.Rotate or DragMode.Resize;
         int used = 0;
         foreach (var el in elements) {
-            if (!el.IsAlive || (dragging && !selection.Contains(el))) {
+            bool selected = selection.Contains(el);
+            if ((dragging && !selected) || !el.IsAlive) {
                 continue;
             }
             var frame = GetFrame(used++);
             el.GetScreenCorners(corners);
-            PlacePixelQuad(frame.Rect, corners, 1f);
+            frame.Place(corners, 1f);
             // One look for every outline (locked ones say so in the panel instead).
-            frame.Border.color = selection.Contains(el) ? SelectedColor
+            frame.Border.color = selected ? SelectedColor
                 : ReferenceEquals(el, hovered) ? HoverColor : IdleColor;
         }
         for (int i = used; i < frames.Count; i++) {
-            frames[i].Rect.gameObject.SetActive(false);
+            frames[i].Hide();
         }
 
         // Selection box while dragging on empty space.
         if (drag == DragMode.Marquee && dragChanged) {
             var r = MarqueeRect(lastMouse);
-            PlacePixelQuad(marqueeFrame.Rect, [new(r.xMin, r.yMin), new(r.xMin, r.yMax), new(r.xMax, r.yMax), new(r.xMax, r.yMin)], 0f);
-            marqueeFrame.Rect.SetAsLastSibling();
+            SetBox(r.xMin, r.xMax, r.yMin, r.yMax);
+            marqueeFrame.Place(boxCorners, 0f);
         } else {
-            marqueeFrame.Rect.gameObject.SetActive(false);
+            marqueeFrame.Hide();
         }
 
         // Multi-selection: one box around everything that moves together.
         if (selection.Count > 1 && UnionBounds(selection, out float minX, out float maxX, out float minY, out float maxY)) {
-            var box = new Vector3[] { new(minX - 4f, minY - 4f), new(minX - 4f, maxY + 4f), new(maxX + 4f, maxY + 4f), new(maxX + 4f, minY - 4f) };
-            PlacePixelQuad(groupFrame.Rect, box, 1f);
-            groupFrame.Rect.SetAsLastSibling();
+            SetBox(minX - 4f, maxX + 4f, minY - 4f, maxY + 4f);
+            groupFrame.Place(boxCorners, 1f);
         } else {
-            groupFrame.Rect.gameObject.SetActive(false);
+            groupFrame.Hide();
         }
 
         var sel = selection.Count == 1 ? Primary : null;
@@ -905,12 +979,52 @@ internal static partial class HudEditor {
             } else {
                 PlacePixelLine(aspectDiagonalLine, corners[0], corners[2], 1f);
             }
-            aspectDiagonalLine.SetAsLastSibling();
         } else {
-            aspectDiagonalLine.gameObject.SetActive(false);
+            Show(aspectDiagonalLine, false);
         }
+        PlaceHandles(sel, showHandles, axisAligned, boxAngle);
 
-        bool showCorner = showHandles && (sel.CanScale || sel.CanResizeX || sel.CanResizeY);
+        int g = 0;
+        foreach (float x in guideX) {
+            PlacePixelLine(GetGuide(g++), new Vector2(x, 0f), new Vector2(x, Screen.height), 1f);
+        }
+        foreach (float y in guideY) {
+            PlacePixelLine(GetGuide(g++), new Vector2(0f, y), new Vector2(Screen.width, y), 1f);
+        }
+        for (int i = g; i < guides.Count; i++) {
+            Show(guides[i], false);
+        }
+        RenderMeasures();
+        RenderAutoAnchor();
+        UpdateInlineTether();
+    }
+
+    private static readonly Vector3[] boxCorners = new Vector3[4];
+
+    private static void SetBox(float minX, float maxX, float minY, float maxY) {
+        boxCorners[0] = new Vector3(minX, minY);
+        boxCorners[1] = new Vector3(minX, maxY);
+        boxCorners[2] = new Vector3(maxX, maxY);
+        boxCorners[3] = new Vector3(maxX, minY);
+    }
+
+    private static readonly Vector3[] handleCorners = new Vector3[4];
+    private static int handleKinds;
+    private static bool handlesPlaced;
+
+    // The scale and resize squares on the box in corners, moved only when it or what's allowed changed.
+    private static void PlaceHandles(HudElement sel, bool showHandles, bool axisAligned, float boxAngle) {
+        bool canScale = showHandles && sel.CanScale;
+        bool canX = showHandles && sel.CanResizeX;
+        bool canY = showHandles && sel.CanResizeY;
+        int kinds = (showHandles ? 1 : 0) | (canScale ? 2 : 0) | (canX ? 4 : 0) | (canY ? 8 : 0);
+        if (handlesPlaced && kinds == handleKinds && (!showHandles || SameCorners(corners, handleCorners))) {
+            return;
+        }
+        handlesPlaced = true;
+        handleKinds = kinds;
+        Array.Copy(corners, handleCorners, 4);
+        bool showCorner = canScale || canX || canY;
         for (int i = 0; i < 4; i++) {
             cornerHandles[i].gameObject.SetActive(showCorner);
             if (showCorner) {
@@ -924,7 +1038,7 @@ internal static partial class HudEditor {
             if (showHandles) {
                 Vector2 a = corners[i], b = corners[(i + 1) % 4];
                 float edgeLen = (b - a).magnitude;
-                bool canEdge = (i % 2 == 0 ? sel.CanResizeX : sel.CanResizeY) || sel.CanScale;
+                bool canEdge = (i % 2 == 0 ? canX : canY) || canScale;
                 showEdge = canEdge && edgeLen >= HudHandleMath.EdgeHandleMinSpanPx;
                 if (showEdge) {
                     Vector2 mid = (a + b) * 0.5f;
@@ -934,32 +1048,6 @@ internal static partial class HudEditor {
             }
             edgeHandles[i].gameObject.SetActive(showEdge);
         }
-
-        int g = 0;
-        foreach (float x in guideX) {
-            var line = GetGuide(g++);
-            PlacePixelLine(line, new Vector2(x, 0f), new Vector2(x, Screen.height), 1f);
-            line.SetAsLastSibling();
-        }
-        foreach (float y in guideY) {
-            var line = GetGuide(g++);
-            PlacePixelLine(line, new Vector2(0f, y), new Vector2(Screen.width, y), 1f);
-            line.SetAsLastSibling();
-        }
-        for (int i = g; i < guides.Count; i++) {
-            guides[i].gameObject.SetActive(false);
-        }
-        RenderMeasures();
-
-        // Keep handles above frames and measure badges.
-        foreach (var h in edgeHandles) {
-            h.SetAsLastSibling();
-        }
-        foreach (var h in cornerHandles) {
-            h.SetAsLastSibling();
-        }
-        RenderAutoAnchor();
-        UpdateInlineTether();
     }
 
     private static void EnsureFrameSprites() {
@@ -1047,8 +1135,8 @@ internal static partial class HudEditor {
         rect.gameObject.SetActive(true);
     }
 
-    private static Frame NewFrame(bool thin = false) {
-        var border = NewImage("Frame", gizmoLayer, IdleColor, thin ? thinFrameSprite : softFrameSprite);
+    private static Frame NewFrame(Transform parent, bool thin = false) {
+        var border = NewImage("Frame", parent, IdleColor, thin ? thinFrameSprite : softFrameSprite);
         border.type = Image.Type.Sliced;
         border.fillCenter = false;
         var rect = border.rectTransform;
@@ -1060,7 +1148,7 @@ internal static partial class HudEditor {
 
     private static Frame GetFrame(int index) {
         while (frames.Count <= index) {
-            var frame = NewFrame();
+            var frame = NewFrame(frameLayer);
             frame.Border.color = IdleColor;
             frames.Add(frame);
         }
@@ -1301,6 +1389,7 @@ internal static partial class HudEditor {
         if (keysOpen) {
             PositionKeysBubble();
         }
+        PointerRaycast.Invalidate();
     }
 
     // ---- grid ----
@@ -1376,7 +1465,7 @@ internal static partial class HudEditor {
         foreach (var (a, b, label, spacing) in measures) {
             Color color = spacing ? GuideColor : MeasureColor;
             while (measureLines.Count <= i) {
-                measureLines.Add(NewImage("Measure", gizmoLayer, MeasureColor));
+                measureLines.Add(NewImage("Measure", measureLayer, MeasureColor));
             }
             while (measureLabels.Count <= i) {
                 var back = UiStyle.Rounded("MeasureLabel", handleLayer, MeasureColor);
@@ -1392,7 +1481,6 @@ internal static partial class HudEditor {
             var line = measureLines[i];
             line.color = color;
             PlacePixelLine(line.rectTransform, a, b, 1f);
-            line.rectTransform.SetAsLastSibling();
             var (bg, txt) = measureLabels[i];
             bg.color = color;
             txt.text = label;
@@ -1407,20 +1495,19 @@ internal static partial class HudEditor {
             corner = new Vector2(Mathf.Round(corner.x * sf) / sf, Mathf.Round(corner.y * sf) / sf);
             bg.rectTransform.anchoredPosition = corner + size * 0.5f;
             bg.gameObject.SetActive(true);
-            bg.rectTransform.SetAsLastSibling();
             i++;
         }
         for (int j = i; j < measureLines.Count; j++) {
-            measureLines[j].gameObject.SetActive(false);
+            Show(measureLines[j].rectTransform, false);
         }
         for (int j = i; j < measureLabels.Count; j++) {
-            measureLabels[j].Back.gameObject.SetActive(false);
+            Show(measureLabels[j].Back.rectTransform, false);
         }
     }
 
     private static RectTransform GetGuide(int index) {
         while (guides.Count <= index) {
-            guides.Add(NewImage("Guide", gizmoLayer, GuideColor).rectTransform);
+            guides.Add(NewImage("Guide", snapGuideLayer, GuideColor).rectTransform);
         }
         return guides[index];
     }
@@ -1563,7 +1650,8 @@ internal static partial class HudEditor {
         layersButton = null;
         dragRow = null;
         layersDirty = true;
-        layersSignature = null;
+        oldRows.Clear();
+        selectionPath.Clear();
         if (gizmoCanvasObj != null) {
             Object.Destroy(gizmoCanvasObj);
             gizmoCanvasObj = null;
@@ -1571,6 +1659,8 @@ internal static partial class HudEditor {
         if (root != null) {
             Object.Destroy(root.gameObject);
         }
+        frameLayer = snapGuideLayer = measureLayer = handleGizmoLayer = anchorLayer = null;
+        syncedQuick = default;
         root = gizmoLayer = pixelHandleLayer = handleLayer = aspectDiagonalLine = panel = toolbar = inspectorContent = toolbarArea = widthGripRect = null;
         singleRows = multiRows = inspectorHost = textRows = imageRows = anchorRow = allPropsRow = multiPropsRow = null;
         nameInput = textInput = null;
