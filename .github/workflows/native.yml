@@ -1,5 +1,6 @@
-# Runs the native library and the C# tests that use it on real Windows and macOS machines.
-# release.yml builds every platform's library on Linux, where only the Linux one can be run.
+# Runs the native library and the C# tests that use it.
+# Hosted macOS runners often starve for 15+ minutes, so normal pushes cross-compile macOS on Linux
+# (like O5Script) and real macOS runs only on manual workflow_dispatch.
 name: Native
 
 on:
@@ -16,17 +17,14 @@ permissions:
 
 jobs:
   test:
-    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: windows-latest
-            zig: zig-x86_64-windows-0.17.1.zip
-            sha256: b03f477a1943673e02aca0f570e8030dffd536ce1f45cbc4d3326ec31159562e
-          - os: macos-latest
-            zig: zig-aarch64-macos-0.17.1.tar.xz
-            sha256: 75f1bc7a1e9852f17ec9a0c1895f767c4ec56d46bc8a834920eece1d0359dd8d
+        # A real Mac runner often fails to acquire on push, so run it only on manual dispatch.
+        # See the `macos` job below for Linux-hosted macOS cross-compilation on every push.
+        os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["macos-latest"]' || '["ubuntu-latest", "windows-latest"]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
     defaults:
       run:
         shell: bash
@@ -40,12 +38,15 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: modlist-org/O5Kit
+          ref: ${{ github.ref_name == 'underlay' && 'underlay' || '' }}
           path: O5Kit-tmp
           submodules: recursive
 
       - uses: actions/checkout@v4
         with:
           repository: modlist-org/O5Script
+          # Overlayer/O5S targets O5Script's O5StaticType API (before 22f9929).
+          ref: 8386a340b1180c8a918b6e11cf9aed294f661852
           path: O5Script-tmp
 
       - name: Move O5Kit and O5Script next to checkout
@@ -59,13 +60,27 @@ jobs:
 
       - name: Setup Zig
         run: |
+          case "${{ matrix.os }}" in
+            ubuntu-*)
+              zig="zig-x86_64-linux-0.17.1.tar.xz"
+              sha256="3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a"
+              ;;
+            windows-*)
+              zig="zig-x86_64-windows-0.17.1.zip"
+              sha256="b03f477a1943673e02aca0f570e8030dffd536ce1f45cbc4d3326ec31159562e"
+              ;;
+            macos-*)
+              zig="zig-aarch64-macos-0.17.1.tar.xz"
+              sha256="75f1bc7a1e9852f17ec9a0c1895f767c4ec56d46bc8a834920eece1d0359dd8d"
+              ;;
+          esac
           mkdir ../zig && cd ../zig
-          curl -fsSL --retry 5 --retry-all-errors -O "https://ziglang.org/download/0.17.1/${{ matrix.zig }}"
+          curl -fsSL --retry 5 --retry-all-errors -O "https://ziglang.org/download/0.17.1/${zig}"
           sum=$(command -v sha256sum || echo "shasum -a 256")
-          echo "${{ matrix.sha256 }}  ${{ matrix.zig }}" | $sum -c -
-          case "${{ matrix.zig }}" in
-            *.zip) /c/Windows/System32/tar.exe -xf "${{ matrix.zig }}" ;;
-            *) tar -xJf "${{ matrix.zig }}" ;;
+          echo "${sha256}  ${zig}" | $sum -c -
+          case "${zig}" in
+            *.zip) /c/Windows/System32/tar.exe -xf "${zig}" ;;
+            *) tar -xJf "${zig}" ;;
           esac
           cd zig-*/
           # Git Bash prints a Windows path with -W.
@@ -80,3 +95,38 @@ jobs:
         env:
           OVERLAYER_REQUIRE_NATIVE: 1
         run: ./test.sh --nologo
+
+  # macOS native library and tests cross-compiled on Linux (avoids hosted macOS runner capacity failures).
+  macos:
+    if: github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Zig
+        env:
+          ZIG_VERSION: 0.17.1
+          ZIG_SHA256: 3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
+        run: |
+          curl -fsSL --retry 5 --retry-all-errors -o /tmp/zig.tar.xz \
+            "https://ziglang.org/download/$ZIG_VERSION/zig-x86_64-linux-$ZIG_VERSION.tar.xz"
+          echo "$ZIG_SHA256  /tmp/zig.tar.xz" | sha256sum -c -
+          mkdir -p /tmp/zig && tar -xJf /tmp/zig.tar.xz -C /tmp/zig --strip-components=1
+          echo /tmp/zig >> "$GITHUB_PATH"
+
+      - name: Cross-compile macOS universal library and test binaries
+        run: |
+          ./native/build.sh
+          info=$(file native/zig-out/dist/liboverlayernative.dylib)
+          echo "$info"
+          echo "$info" | grep -q "Mach-O universal binary"
+          echo "$info" | grep -q "x86_64"
+          echo "$info" | grep -q "arm64"
+          cd native
+          for target in aarch64-macos x86_64-macos; do
+            for suite in expr memory vertex_test input; do
+              echo "cross-compile tests: $target $suite"
+              zig test --test-no-exec -lc -target "$target" "src/${suite}.zig"
+            done
+          done

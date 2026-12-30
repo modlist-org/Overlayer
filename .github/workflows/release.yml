@@ -80,9 +80,11 @@ jobs:
 
       - name: Checkout O5Script
         # Sibling ProjectReference like O5Kit. Its native libraries are checked in.
+        # Pinned to the O5StaticType API (before 22f9929) until Overlayer/O5S migrates.
         uses: actions/checkout@v4
         with:
           repository: modlist-org/O5Script
+          ref: 8386a340b1180c8a918b6e11cf9aed294f661852
           path: O5Script-tmp
           fetch-depth: 1
 
